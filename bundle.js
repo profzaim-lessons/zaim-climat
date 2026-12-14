@@ -205,7 +205,7 @@ const LAYERS = {
            ar: 'سرعة الريح عند 10 أمتار', read: 'الأسهم تشير إلى اتجاه هبوب الريح. الأخضر هادئ والأحمر عاصف.' },
   gust:  { field: 'wgust',  dir: null,     unit: 'كم/س',  scale: 3.6, alpha: 0.60, iso: null, floor: 1,    dec: 0,
            ar: 'الهبات (أقوى ريح قصيرة)', read: 'أقوى هبّة في الساعة نفسها. دائماً أعلى من متوسط الريح.' },
-  mslp:  { field: 'mslp',   dir: null,     unit: 'hPa',   scale: 1,   alpha: 0.62, iso: 4,    floor: null, dec: 0,
+  mslp:  { field: 'mslp',   dir: null,     unit: 'هكتوباسكال', scale: 1,   alpha: 0.62, iso: 4,    floor: null, dec: 0,
            ar: 'الضغط عند سطح البحر', read: 'الخطوط كل 4 هكتوباسكال. الأزرق منخفض ويجذب الجبهات، والأحمر مرتفع يصدّها.' },
   cloud: { field: 'cloud',  dir: null,     unit: '%',     scale: 1,   alpha: 0.80, iso: null, floor: 8,    dec: 0,
            ar: 'تغطية السماء بالسحاب', read: 'نسبة السماء المغطاة. الرمادي الغامق سماء مسدودة، والفاتح سماء صافية.' },
@@ -266,19 +266,22 @@ const map = new maplibregl.Map({ container: 'map', style: REMOTE_STYLE, center: 
   attributionControl: { compact: true }, dragRotate: false, maxZoom: 11, minZoom: 1 });
 map.touchZoomRotate.disableRotation();
 window.MAP = map;
-let localBasemap = false, ownLabels = false;
+let localBasemap = false, ownLabels = true;
 function useLocalBasemap() {
   if (localBasemap || !window.CZ_WORLD) return;
   localBasemap = true;
-  ownLabels = true;
   map.setStyle(localStyle());
 }
 map.on('error', (e) => { if (!map.isStyleLoaded() && !S.ready) useLocalBasemap(); });
 setTimeout(() => { if (!map.isStyleLoaded() && !S.ready) useLocalBasemap(); }, 4500);
 
 function hideStyleLabels() {
+  // the style's own country and water names are English: ours are Arabic. City names stay.
   for (const l of map.getStyle().layers || []) {
-    if (l.type === 'symbol') { try { map.setLayoutProperty(l.id, 'visibility', 'none'); } catch (e) {} }
+    if (l.type !== 'symbol') continue;
+    if (/country|state|continent|water|ocean|sea/i.test(l.id)) {
+      try { map.setLayoutProperty(l.id, 'visibility', 'none'); } catch (e) {}
+    }
   }
 }
 // ---------- our own labels: the style's fonts carry no Arabic ----------
@@ -342,7 +345,14 @@ async function geocode(name) {
 }
 
 // ---------- live fields over the visible box ----------
-const GRID_N = 12;
+let GRID_N = 12;
+function gridSize(bb) {
+  const span = Math.abs(bb[2] - bb[0]);
+  if (span > 150) return [24, 16];
+  if (span > 60) return [20, 14];
+  if (span > 18) return [16, 12];
+  return [12, 12];
+}
 const VARS = { wind_speed_10m: 'wspeed', wind_direction_10m: 'wdir', wind_gusts_10m: 'wgust',
   precipitation: 'precip', temperature_2m: 'temp', pressure_msl: 'mslp', cloud_cover: 'cloud' };
 const TTL = 30 * 60 * 1000;
@@ -363,11 +373,12 @@ function viewBox() {
 }
 function gridFor(bb) {
   const [w, s, e, n] = bb;
+  const [NX, NY] = gridSize(bb);
   const lat = [], lon = [], pts = [];
-  for (let j = 0; j < GRID_N; j++) lat.push(+(s + (n - s) * (j / (GRID_N - 1))).toFixed(3));
-  for (let i = 0; i < GRID_N; i++) lon.push(+(w + (e - w) * (i / (GRID_N - 1))).toFixed(3));
-  for (let j = 0; j < GRID_N; j++) for (let i = 0; i < GRID_N; i++) pts.push([lat[j], lon[i]]);
-  return { grid: { lat, lon, nx: GRID_N, ny: GRID_N }, pts };
+  for (let j = 0; j < NY; j++) lat.push(+(s + (n - s) * (j / (NY - 1))).toFixed(3));
+  for (let i = 0; i < NX; i++) lon.push(+(w + (e - w) * (i / (NX - 1))).toFixed(3));
+  for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) pts.push([lat[j], lon[i]]);
+  return { grid: { lat, lon, nx: NX, ny: NY }, pts };
 }
 const boxKey = (bb) => bb.map(v => v.toFixed(1)).join(',');
 const covers = (key, bb) => {
@@ -376,7 +387,7 @@ const covers = (key, bb) => {
   const [w, s, e, n] = box, [w2, s2, e2, n2] = bb;
   const inside = w2 >= w - 0.5 && e2 <= e + 0.5 && s2 >= s - 0.5 && n2 <= n + 0.5;
   // a world grid cannot answer a city view: the box has to be at most ~3x the view
-  const okSpan = (e - w) <= (e2 - w2) * 3.2;
+  const okSpan = (e - w) <= (e2 - w2) * 2.4;
   return inside && okSpan;
 };
 
@@ -666,7 +677,7 @@ function apply(res, key) {
     S.idx = Math.min(S.idx, res.times.length - 1);
     q('#slider').max = String(res.times.length - 1);
     q('#slider').value = String(S.idx);
-    paint(); readout();
+    paint(); readout(); setTimeout(() => { if (key === S.model) paint(); }, 350);
   }
 }
 async function load(force, key) {
@@ -1058,22 +1069,29 @@ function pressureMarks() {
     else if (isMin && v <= 1008) found.push({ j, i, v, type: 'L' });
   }
   found.sort((a, b) => Math.abs(b.v - 1013) - Math.abs(a.v - 1013));
-  const keep = [];
+  const taken = [], picked = [];
+  const box = map.getContainer().getBoundingClientRect();
   for (const c of found) {
-    if (keep.some(k => Math.hypot(k.j - c.j, k.i - c.i) < 2.5)) continue;
-    keep.push(c);
-    if (keep.length >= 8) break;
+    if (picked.length >= 5) break;
+    if (picked.some(k => Math.hypot(k.j - c.j, k.i - c.i) < 2.5)) continue;
+    const pt = map.project([g.lon[c.i], g.lat[c.j]]);
+    if (pt.x < 40 || pt.y < 50 || pt.x > box.width - 40 || pt.y > box.height - 110) continue;
+    if (taken.some(t => Math.abs(t.x - pt.x) < 96 && Math.abs(t.y - pt.y) < 62)) continue;
+    taken.push(pt); picked.push(c);
   }
-  for (const c of keep) {
+  let named = 0;
+  for (const c of picked) {
     const la = g.lat[c.j], lo = g.lon[c.i];
     let name = null;
-    for (const s of SYSTEMS) {
-      if (s.type !== c.type) continue;
-      if (lo >= s.box[0] && la >= s.box[1] && lo <= s.box[2] && la <= s.box[3]) { name = s.ar; break; }
+    for (const s2 of SYSTEMS) {
+      if (s2.type !== c.type) continue;
+      if (lo >= s2.box[0] && la >= s2.box[1] && lo <= s2.box[2] && la <= s2.box[3]) { name = s2.ar; break; }
     }
+    if (name && named >= 2) name = null;
+    if (name) named++;
     const el = document.createElement('div');
     el.className = 'cz-hl ' + (c.type === 'H' ? 'h' : 'l');
-    el.innerHTML = '<b>' + c.type + '</b><i>' + n0(c.v) + ' hPa</i>' + (name ? '<span>' + name + '</span>' : '');
+    el.innerHTML = '<b>' + c.type + '</b><i><bdi dir="ltr">' + n0(c.v) + '</bdi></i>' + (name ? '<span>' + name + '</span>' : '');
     const m = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat([lo, la]).addTo(map);
     hlMarkers.push(m);
   }
