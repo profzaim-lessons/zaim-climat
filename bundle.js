@@ -262,6 +262,10 @@ function localStyle() {
     { id: 'coast', type: 'line', source: 'land', paint: { 'line-color': '#bccdda', 'line-width': 0.8 } },
   ] };
 }
+// Arabic needs the RTL text plugin: without it MapLibre draws disconnected, reversed letters.
+try {
+  maplibregl.setRTLTextPlugin('vendor/rtl.js', false, (err) => { if (err) console.error('rtl plugin: ' + err); });
+} catch (e) { console.error('rtl plugin: ' + e); }
 const map = new maplibregl.Map({ container: 'map', style: REMOTE_STYLE, center: [8, 20], zoom: 1.25,
   attributionControl: { compact: true }, dragRotate: false, maxZoom: 11, minZoom: 1 });
 map.touchZoomRotate.disableRotation();
@@ -276,14 +280,19 @@ map.on('error', (e) => { if (!map.isStyleLoaded() && !S.ready) useLocalBasemap()
 setTimeout(() => { if (!map.isStyleLoaded() && !S.ready) useLocalBasemap(); }, 4500);
 
 function hideStyleLabels() {
-  // the style's own country and water names are English: ours are Arabic. City names stay.
-  for (const l of map.getStyle().layers || []) {
+  // Our own Arabic names replace the style's country and sea labels. For the rest we keep the
+  // style's layers but ask for the Arabic name only, so the map reads in one language.
+  const arabicName = ['coalesce', ['get', 'name:nonlatin'], ['get', 'name']];
+  for (const l of (map.getStyle().layers || [])) {
     if (l.type !== 'symbol') continue;
     if (/country|state|continent|water|ocean|sea/i.test(l.id)) {
       try { map.setLayoutProperty(l.id, 'visibility', 'none'); } catch (e) {}
+      continue;
     }
+    try { map.setLayoutProperty(l.id, 'text-field', arabicName); } catch (e) {}
   }
 }
+
 // ---------- our own labels: the style's fonts carry no Arabic ----------
 const OCEANS = [
   ['المحيط الأطلسي', 25, -32], ['المحيط الهادئ', 0, -150], ['المحيط الهندي', -25, 76],
@@ -348,10 +357,12 @@ async function geocode(name) {
 let GRID_N = 12;
 function gridSize(bb) {
   const span = Math.abs(bb[2] - bb[0]);
-  if (span > 150) return [24, 16];
-  if (span > 60) return [20, 14];
-  if (span > 18) return [16, 12];
-  return [12, 12];
+  // Open-Meteo bills (points x models x variables)/10 against 5000 per hour:
+  // these sizes keep one full map load near 110 units.
+  if (span > 150) return [14, 9];
+  if (span > 60) return [12, 9];
+  if (span > 18) return [11, 8];
+  return [9, 7];
 }
 const VARS = { wind_speed_10m: 'wspeed', wind_direction_10m: 'wdir', wind_gusts_10m: 'wgust',
   precipitation: 'precip', temperature_2m: 'temp', pressure_msl: 'mslp', cloud_cover: 'cloud' };
@@ -403,11 +414,19 @@ async function fetchField(bb, key) {
       + '&longitude=' + ch.map(p => p[1]).join(',') + '&hourly=' + hourly + '&models=' + up
       + '&wind_speed_unit=ms&forecast_days=2&timezone=UTC';
     let r = await fetchT(url, { cache: 'no-store' }, 14000);
-    if (r.status === 429 && waits < 2) {
+    if (r.status === 429 && waits < 1) {
       waits++;
       const reset = Number(r.headers.get('x-ratelimit-reset')) * 1000;
-      await new Promise(res => setTimeout(res, Math.min(65000, Math.max(3000, (reset || Date.now() + 30000) - Date.now() + 1500))));
+      S.quotaReset = reset || null;
+      const wait = (reset || Date.now() + 30000) - Date.now() + 1500;
+      if (wait > 70000) throw new Error('تجاوزنا سقف Open-Meteo المجاني حتى ' + hm(new Date(reset).toISOString()) + ' UTC');
+      await new Promise(res => setTimeout(res, Math.max(4000, wait)));
       r = await fetchT(url, { cache: 'no-store' }, 14000);
+    }
+    if (r.status === 429) {
+      const reset = Number(r.headers.get('x-ratelimit-reset')) * 1000;
+      S.quotaReset = reset || null;
+      throw new Error('تجاوزنا سقف Open-Meteo المجاني' + (reset ? ' حتى ' + hm(new Date(reset).toISOString()) + ' UTC' : ''));
     }
     if (!r.ok) throw new Error('Open-Meteo ' + r.status);
     const j = await r.json();
@@ -471,6 +490,9 @@ function idxForNow(times) {
 
 // ---------- painting ----------
 function paint() {
+  try { paintInner(); } catch (e) { console.error('paint failed: ' + (e && e.stack ? e.stack : e)); }
+}
+function paintInner() {
   const f = field();
   if (!f || !S.ready) return;
   if (S.pendingImg) {
@@ -496,7 +518,8 @@ function paint() {
   const img = ctx.createImageData(iw, ih);
   const px = img.data;
   const extX = Math.max(0.4, (east - west) * 0.16), extY = Math.max(0.4, (north - south) * 0.16);
-  const x0 = west - extX, x1 = east + extX, y0 = north + extY, y1 = south - extY;
+  // mercator is undefined past 85 degrees: the margin must never push the image off the projection
+  const x0 = west - extX, x1 = east + extX, y0 = Math.min(85, north + extY), y1 = Math.max(-85, south - extY);
   const yN = merc(y0), yS = merc(y1);
   const fadeX = iw * (extX / (x1 - x0)), fadeY = ih * (extY / (y0 - y1));
   const fx = new Float32Array(iw), fy = new Float32Array(ih);
@@ -523,6 +546,8 @@ function paint() {
       px[i + 3] = Math.round(meta.alpha * 255 * fx[x] * fy[y] * edge);
     }
   }
+  let nz = 0; for (let i = 3; i < px.length; i += 4) if (px[i]) nz++;
+  S.pxCount = nz;
   ctx.putImageData(img, 0, 0);
   if (meta.iso) drawIso(ctx, iw, ih, rows, x0, x1, sample, meta.iso);
   if (meta.dir) drawArrows(ctx, iw, ih, yN, yS, x0, x1, sample, sampler(seriesOf(meta.dir)));
@@ -758,6 +783,7 @@ async function boot() {
   if (booted) return;
   booted = true;
   S.ready = true;
+  hideStyleLabels();
   if (ownLabels && !labels.length) { buildLabels(); measureLabels(); }
   placeLabels();
   legend();
@@ -765,7 +791,7 @@ async function boot() {
   paint(); readout(); placeLabels();
 }
 map.on('load', boot);
-map.on('style.load', () => { if (localBasemap) { boot(); } });
+map.on('style.load', () => { hideStyleLabels(); if (localBasemap) { boot(); } });
 function clearPending() {
   S.pendingImg = false;
   if (S.wantPaint) { S.wantPaint = false; paint(); }
@@ -1054,17 +1080,21 @@ function pressureMarks() {
   const g = f.grid, nx = g.nx, ny = g.ny;
   const idx = (j, i) => vals[j * nx + i];
   const found = [];
-  for (let j = 1; j < ny - 1; j++) for (let i = 1; i < nx - 1; i++) {
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
     const v = idx(j, i);
     if (v == null) continue;
-    let isMax = true, isMin = true;
+    let isMax = true, isMin = true, seen = 0;
     for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
       if (!dj && !di) continue;
-      const n = idx(j + dj, i + di);
+      const jj = j + dj, ii = i + di;
+      if (jj < 0 || ii < 0 || jj >= ny || ii >= nx) continue;
+      const n = idx(jj, ii);
       if (n == null) continue;
+      seen++;
       if (n > v) isMax = false;
       if (n < v) isMin = false;
     }
+    if (seen < 3) continue;
     if (isMax && v >= 1015) found.push({ j, i, v, type: 'H' });
     else if (isMin && v <= 1008) found.push({ j, i, v, type: 'L' });
   }
@@ -1132,6 +1162,6 @@ window.CZ = { readPoint, openPoint, MODEL_AR, MODELS, n1, n0, hm, dmy, dirAr, TT
     lat0: f ? f.grid.lat[0] : null, lat1: f ? f.grid.lat[f.grid.lat.length - 1] : null,
     lon0: f ? f.grid.lon[0] : null, lon1: f ? f.grid.lon[f.grid.lon.length - 1] : null,
     t0: f && f.temp ? (f.temp[S.idx] || []).slice(0, 3) : null, pending: S.pendingImg, want: S.wantPaint,
-    img: !!S.imgId, lastPaint: S.lastPaint }; }, get model() { return S.model; }, get layer() { return S.layer; } };
+    img: !!S.imgId, lastPaint: S.lastPaint, px: S.pxCount, retry: !!S.retry }; }, get model() { return S.model; }, get layer() { return S.layer; } };
 
 })();
