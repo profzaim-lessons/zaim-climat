@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>كليمات زعيم — الطقس في العالم</title>
+<meta name="theme-color" content="#eef2f5">
+<link rel="stylesheet" href="vendor/fonts.css">
+<link rel="stylesheet" href="vendor/maplibre-gl.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="map"></div>
+
+<div class="rail" id="rail" role="group" aria-label="الطبقات">
+  <button data-layer="temp" class="on" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true" class="ic-temp"><path d="M14 4v10.5a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z"/><path class="mer" d="M12 6.5v9"/></svg><span>حرارة</span></button>
+  <button data-layer="rain" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true" class="ic-rain"><path d="M4 14.9A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.5 8.2"/><path class="d1" d="M8 14v6"/><path class="d2" d="M12 16v6"/><path class="d3" d="M16 14v6"/></svg><span>مطر</span></button>
+  <button data-layer="wind" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true" class="ic-wind"><path d="M17.7 7.7a2.5 2.5 0 1 1 1.8 4.3H2"/><path d="M9.6 4.6A2 2 0 1 1 11 8H2"/><path d="M12.6 19.4A2 2 0 1 0 14 16H2"/></svg><span>رياح</span></button>
+  <button data-layer="gust" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true" class="ic-gust"><path d="m5 17 5-5-5-5"/><path d="m12 17 5-5-5-5"/></svg><span>هبات</span></button>
+  <button data-layer="mslp" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true" class="ic-mslp"><path d="M3.3 19a10 10 0 1 1 17.4 0"/><path class="needle" d="m12 14 4-4"/></svg><span>ضغط</span></button>
+  <button data-layer="cloud" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true" class="ic-cloud"><path d="M17.5 19H9a7 7 0 1 1 6.7-9h1.8a4.5 4.5 0 1 1 0 9Z"/></svg><span>سحاب</span></button>
+</div>
+
+<div class="tools">
+  <button id="searchBtn">ابحث عن مدينة</button>
+  <button id="wingBtn">التحليل</button>
+  <button id="guideBtn">كيفاش تقرا</button>
+</div>
+
+<div id="err" class="err" hidden></div>
+
+<div id="search" class="point" aria-hidden="true"></div>
+<div id="point" class="point" aria-hidden="true"></div>
+<div id="wing" class="wing" aria-hidden="true"></div>
+<div id="guide" class="point" aria-hidden="true"></div>
+
+<div class="bar">
+  <div class="read"><b id="model">ECMWF</b><bdi id="value">…</bdi><bdi id="when" dir="ltr">…</bdi></div>
+  <div class="chips" id="chips" role="group" aria-label="النموذج">
+    <button data-model="ecmwf" class="on" aria-pressed="true">ECMWF</button>
+    <button data-model="gfs" aria-pressed="false">GFS</button>
+    <button data-model="icon" aria-pressed="false">ICON</button>
+    <button data-model="meteofrance" aria-pressed="false">Météo-France</button>
+    <button data-model="ukmo" aria-pressed="false">UKMO</button>
+    <button data-model="jma" aria-pressed="false">JMA</button>
+    <button data-model="gem" aria-pressed="false">GEM</button>
+    <button data-model="cma" aria-pressed="false">CMA</button>
+  </div>
+  <div class="time">
+    <button id="play" aria-label="تشغيل"><svg viewBox="0 0 24 24" aria-hidden="true"><path id="playIcon" d="m6 3 14 9-14 9V3z" fill="currentColor" stroke="none"/></svg></button>
+    <input id="slider" type="range" min="0" max="0" value="0" aria-label="الوقت">
+    <span id="stamp" dir="ltr">--:--</span>
+  </div>
+  <div class="legend" id="legend"></div>
+  <div class="note" id="note">كنحمّلو الخريطة…</div>
+</div>
+
+<script src="vendor/maplibre-gl.js"></script>
+<script src="api/world.js"></script>
+<script src="bundle.js"></script>
+</body>
+</html>
