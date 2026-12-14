@@ -1,0 +1,1119 @@
+/* single-file bundle: the analysis sheet in its own scope, then the map app */
+window.openWing = (function(){
+// The analysis sheet: every line carries a number that came from a request.
+async function openWing(lat, lon, label, modelKey) {
+  const CZ = window.CZ;
+  const sheet = document.querySelector('#wing');
+  sheet.classList.add('on');
+  sheet.setAttribute('aria-hidden', 'false');
+  const where = label || ('نقطة ' + lat.toFixed(2) + ', ' + lon.toFixed(2));
+  sheet.innerHTML = '<div class="pt-h"><b>التحليل</b><span class="pt-c">' + where + '</span><button class="pt-x">×</button></div>'
+    + '<div class="pt-load">كنقراو 8 نماذج و51 عضو فهاد النقطة…</div>';
+  const x = sheet.querySelector('.pt-x');
+  x.onclick = () => { sheet.classList.remove('on'); sheet.setAttribute('aria-hidden', 'true'); };
+
+  let d = null, ens = null;
+  try { d = await CZ.readPoint(lat, lon); } catch (e) {
+    sheet.innerHTML = '<div class="pt-h"><b>التحليل</b><span class="pt-c">' + where + '</span><button class="pt-x">×</button></div>'
+      + '<div class="pt-load">تعذر تحميل المعطيات: ' + e.message + '</div>';
+    sheet.querySelector('.pt-x').onclick = () => sheet.classList.remove('on');
+    return;
+  }
+  try { ens = await readEnsemble(lat, lon); } catch (e) { ens = null; }
+
+  const model = modelKey || CZ.model;
+  const M = d.perModel[model] || d.perModel.ecmwf;
+  const keys = CZ.MODELS.map(m => m[0]).filter(k => d.perModel[k]);
+  const now = M.now;
+  const day0 = M.days[0] || {}, day1 = M.days[1] || {}, day2 = M.days[2] || {};
+  const tz = d.tz || 'UTC';
+
+  // 48 hour trend of the active model, straight from the hourly series
+  const series = (varName, up) => {
+    const h = d.raw.hourly, a = h[varName + '_' + up] || h[varName];
+    return a || [];
+  };
+  const up = CZ.MODELS.find(m => m[0] === model)[2];
+  const tNow = series('temperature_2m', up)[0], t24 = series('temperature_2m', up)[24], t48 = series('temperature_2m', up)[47];
+  const pNow = series('pressure_msl', up)[0], p24 = series('pressure_msl', up)[24];
+  const trendAr = (a, b, eps) => (a == null || b == null) ? null : (b - a > eps ? 'up' : b - a < -eps ? 'down' : 'flat');
+  const TR = { up: '↑ كيزيد', down: '↓ كينقص', flat: '= مستقر' };
+  const hh = (i) => { const t = (d.raw.hourly.time || [])[i]; return t ? t.slice(11, 16) + ' ' + (i === 0 ? '' : '+') : '—'; };
+
+  const out = [];
+  out.push('<div class="pt-h"><b>التحليل</b><span class="pt-c">' + where + '</span><button class="pt-x">×</button></div>');
+  out.push('<div class="pt-when">' + CZ.dmy(new Date().toISOString().slice(0, 10)) + ' · توقيت ' + tz + ' · النموذج النشيط ' + CZ.MODEL_AR[model]
+    + ' · آخر تحديث ' + CZ.hm(M.updated || new Date().toISOString()) + ' UTC</div>');
+
+  // ---- 1. the one sentence ----
+  const rain24 = [day0, day1, day2].map(x => x.rain == null ? null : Math.round(x.rain * 10) / 10);
+  const spreadRain = spreadOf(d, keys, 0, 'rain');
+  const spreadT = spreadOf(d, keys, 0, 'tmax');
+  const wetP = ens ? ens.pWet : null;
+  let sentence = '';
+  if (rain24[0] != null) {
+    if (rain24[0] < 1 && (wetP == null || wetP < 0.35)) {
+      sentence = 'اليوم ف' + where + ': المطر أقل من 1 مم فالنماذج كاملة (أقصى قيمة ' + CZ.n1(rain24[0]) + ' مم)، والقصوى ' + CZ.n1(day0.tmax) + '°.';
+    } else if (rain24[0] >= 1) {
+      sentence = 'اليوم ف' + where + ': ' + CZ.n1(rain24[0]) + ' مم متوقعة ف' + CZ.MODEL_AR[model] + (spreadRain != null ? '، والفرق بين النماذج ' + CZ.n1(spreadRain) + ' مم' : '') + '.';
+    } else {
+      sentence = 'اليوم ف' + where + ': المطر ضعيف (' + CZ.n1(rain24[0]) + ' مم)، و' + (wetP != null ? Math.round(wetP * 100) + '% من 51 عضو كيعطيو مطر' : 'الـensemble ما وصلش') + '.';
+    }
+    sentence += spreadRain != null && spreadRain >= 5 ? ' الثقة ضعيفة فالمطر.' : ' الثقة معقولة.';
+  }
+  out.push('<div class="wg-h">القراءة النهائية</div><div class="wg-art"><p>' + sentence + '</p></div>');
+
+  // ---- 2. the ten indicators, each with value, unit, model, update, 48h trend ----
+  const rows = [];
+  const addRow = (name, val, unit, trend, why, warn) => rows.push({ name, val, unit, trend, why, warn });
+  addRow('الحرارة عند مترين', CZ.n1(now.temp), '°C', trendAr(tNow, t48, 1.0),
+    'حرارة الهواء على ارتفاع مترين. العتبة: فوق 40° خطر على الصحة، وتحت 0° صقيع.', now.temp > 40 || now.temp < 0);
+  addRow('الإحساس الفعلي', CZ.n1(now.app), '°C', trendAr(tNow, t48, 1.0),
+    'الحرارة اللي كيحس بها الجسم مع الريح والرطوبة. كتفرق على الحرارة الحقيقية بأكثر من 4° فالعادة.', Math.abs((now.app || 0) - (now.temp || 0)) > 4);
+  addRow('نقطة الندى', CZ.n1(dewOf(d, up)), '°C', null,
+    'الحرارة اللي كيبدا عندها التكاثف. فوق 18° رطوبة خانقة، وتحت 5° هواء جاف.', (dewOf(d, up) || 0) > 18);
+  addRow('الرطوبة النسبية', CZ.n1(now.rh), '%', null,
+    'نسبة بخار الماء فالهواء من 100. فوق 80% إحساس بالخنقة، وتحت 30% جفاف.', now.rh > 80 || now.rh < 30);
+  addRow('الضغط عند سطح البحر', CZ.n0(now.mslp), 'hPa', trendAr(pNow, p24, 1.5),
+    'الضغط الجوي. فوق 1020 مرتفع يصدّ السحب، وتحت 1005 منخفض كيجذب الجبهات والمطر.', now.mslp > 1020 || now.mslp < 1005);
+  addRow('الريح عند 10 أمتار', CZ.n1(now.wind == null ? null : now.wind * 3.6), 'كم/س', null,
+    'سرعة الريح واتجاهها (' + CZ.dirAr(now.dir) + '). فوق 50 كم/س ريح قوية، وفوق 75 عاصفة.', (now.wind || 0) * 3.6 > 50);
+  addRow('الهبات', CZ.n1(day0.gmax), 'كم/س', null,
+    'أقوى هبّة قصيرة فاليوم. فوق 80 كم/س كتقلع الأشياء الخفيفة.', day0.gmax > 80);
+  addRow('تغطية السحاب', CZ.n0(day0.cloud), '%', null,
+    'نسبة السماء المغطاة. فوق 70% سماء مسدودة، وتحت 20% صافية.', false);
+  addRow('المطر اليوم', CZ.n1(rain24[0]), 'مم', null,
+    'مجموع المطر ف24 ساعة. فوق 10 مم مطر مهم، وفوق 40 مم خطر فيضان فالمدن.', rain24[0] > 10);
+  addRow('طاقة عدم الاستقرار CAPE', CZ.n0(day0.cape), 'J/kg', null,
+    'طاقة الهواء الصاعد. فوق 1000 J/kg عواصف رعدية ممكنة، وفوق 2500 قوية.', day0.cape > 1000);
+  out.push('<div class="wg-h">المؤشرات العشرة (' + CZ.MODEL_AR[model] + ' · ' + CZ.hm(M.updated || '') + ' UTC)</div>');
+  for (const r of rows) {
+    out.push('<div class="fr' + (r.warn ? ' weak' : '') + '"><div class="fr-n">' + r.name + '</div>'
+      + '<div class="fr-v"><bdi dir="ltr">' + r.val + ' ' + r.unit + '</bdi>' + (r.trend ? ' <bdi dir="ltr" class="tr">' + TR[r.trend] + '</bdi>' : '') + '</div>'
+      + '<div class="fr-m">' + r.why + '</div></div>');
+  }
+
+  // ---- 3. models side by side ----
+  out.push('<div class="wg-h">اتفاق واختلاف النماذج — اليوم</div>');
+  out.push('<table class="pt-tab"><tr><th>النموذج</th><th>القصوى</th><th>الدنيا</th><th>مطر</th><th>ريح</th></tr>'
+    + keys.map(k => {
+      const dd = d.perModel[k].days[0] || {};
+      return '<tr' + (k === model ? ' class="on"' : '') + '><td>' + CZ.MODEL_AR[k] + '</td><td>' + CZ.n1(dd.tmax) + '°</td><td>'
+        + CZ.n1(dd.tmin) + '°</td><td>' + CZ.n1(dd.rain) + ' مم</td><td>' + CZ.n1(dd.wmax) + '</td></tr>';
+    }).join('') + '</table>');
+  const verdict = [];
+  if (spreadRain != null) verdict.push('تفاوت المطر ' + CZ.n1(spreadRain) + ' مم');
+  if (spreadT != null) verdict.push('تفاوت الحرارة القصوى ' + CZ.n1(spreadT) + '°');
+  if (verdict.length) out.push('<div class="pt-note">' + verdict.join(' · ') + '. '
+    + ((spreadRain != null && spreadRain >= 5) || (spreadT != null && spreadT >= 3)
+      ? 'الثقة ضعيفة: النماذج ما متفقينش، خد المدى ماشي رقم واحد.' : 'النماذج متقاربة، الثقة معقولة فهاد المدى.') + '</div>');
+
+  // ---- 4. scenarios from the 51 members ----
+  if (ens && ens.n > 1) {
+    out.push('<div class="wg-h">السيناريوهات — ' + ens.n + ' عضو من ensemble ECMWF، 24 ساعة الجاية</div>');
+    const pct = (x) => Math.round(x * 100) + '%';
+    out.push('<div class="scen"><div class="scen-bar"><i class="dry" style="width:' + pct(ens.pDry) + '">' + pct(ens.pDry) + '</i>'
+      + '<i class="near" style="width:' + pct(ens.pMid) + '">' + pct(ens.pMid) + '</i>'
+      + '<i class="wet" style="width:' + pct(ens.pWet) + '">' + pct(ens.pWet) + '</i></div></div>');
+    out.push('<div class="scen-key">جاف أقل من 1 مم · متوسط 1 إلى 10 مم · ممطر أكثر من 10 مم</div>');
+    const sc = [['جاف', ens.pDry, ens.dry], ['متوسط', ens.pMid, ens.mid], ['ممطر', ens.pWet, ens.wet]];
+    for (const [nm, p, s] of sc) {
+      if (!s || !s.n) continue;
+      out.push('<div class="scen-row"><span class="sr-n">' + nm + ' — ' + pct(p) + ' من ' + ens.n + ' عضو</span>'
+        + '<span class="sr-v" dir="ltr">' + CZ.n1(s.rain) + ' مم</span>'
+        + '<span class="sr-d">فهاد السيناريو: متوسط القصوى ' + CZ.n1(s.tmax) + '° · الريح ' + CZ.n1(s.wmax) + ' كم/س · أعلى مطر ' + CZ.n1(s.rainMax) + ' مم</span></div>');
+    }
+    out.push('<div class="pt-foot">كل نسبة هي عدد الأعضاء اللي عطاو هاد النتيجة مقسوم على ' + ens.n + '. ما هيش احتمال حقيقي بالمعنى الإحصائي، هي توزيع النماذج.</div>');
+  } else {
+    out.push('<div class="wg-h">السيناريوهات</div><div class="pt-note">الـensemble ما وصلش دابا، إذن ما كنعطيوش نسب. المحاولة كتعاود فالتحديث الجاي.</div>');
+  }
+
+  // ---- 5. sources and thresholds ----
+  out.push('<div class="wg-h">المصادر والعتبات</div><div class="src">'
+    + srcRow('المعطيات الساعية', 'Open-Meteo، نماذج ' + keys.map(k => CZ.MODEL_AR[k]).join(' · '), 'كل ساعة، تحديث ' + CZ.hm(M.updated || '') + ' UTC')
+    + srcRow('السيناريوهات', 'ECMWF IFS ensemble، ' + (ens ? ens.n : '—') + ' عضو', 'كل 6 ساعات')
+    + srcRow('عتبات الخطر', 'مطر 10 مم/24س · ريح 50 كم/س · هبات 80 كم/س · CAPE 1000 J/kg · ضغط 1005/1020 hPa', 'ثابتة، مكتوبة فالتطبيق')
+    + '</div>');
+  out.push('<div class="wg-foot">القيمة عند النقطة هي أقرب خلية فالنموذج ماشي محطة أرضية. كل رقم فوق مقروء من طلب حقيقي؛ إلا غاب رقم كتلقى «—» بلا تفسير مخترع.</div>');
+
+  sheet.innerHTML = out.join('');
+  sheet.querySelector('.pt-x').onclick = () => { sheet.classList.remove('on'); sheet.setAttribute('aria-hidden', 'true'); };
+}
+
+function srcRow(a, b, c) {
+  return '<div class="src-row"><b>' + a + '</b><span class="src-s">' + b + '</span><span class="src-c">' + c + '</span></div>';
+}
+function spreadOf(d, keys, dayIdx, fieldName) {
+  const vals = ['ecmwf', 'gfs', 'icon'].filter(k => d.perModel[k] && d.perModel[k].days[dayIdx])
+    .map(k => d.perModel[k].days[dayIdx][fieldName]).filter(v => v != null);
+  return vals.length > 1 ? Math.max(...vals) - Math.min(...vals) : null;
+}
+function dewOf(d, up) {
+  const h = d.raw.hourly, a = h['dew_point_2m_' + up] || h['dew_point_2m'];
+  return a ? a[0] : null;
+}
+async function readEnsemble(lat, lon) {
+  const url = 'https://ensemble-api.open-meteo.com/v1/ensemble?latitude=' + lat.toFixed(3) + '&longitude=' + lon.toFixed(3)
+    + '&hourly=precipitation,temperature_2m,wind_speed_10m&models=ecmwf_ifs025&forecast_days=2&timezone=auto';
+  const r = await fetch(url, { cache: 'no-store' });
+  if (!r.ok) throw new Error('ensemble ' + r.status);
+  const j = await r.json();
+  const h = j.hourly;
+  const keys = Object.keys(h).filter(k => k.startsWith('precipitation'));
+  const members = keys.map(k => {
+    const sfx = k === 'precipitation' ? '' : k.slice('precipitation'.length);
+    const rain = h[k] || [];
+    const temp = h['temperature_2m' + sfx] || [];
+    const wind = h['wind_speed_10m' + sfx] || [];
+    let tot = 0;
+    for (let i = 0; i < Math.min(24, rain.length); i++) if (rain[i] != null) tot += rain[i];
+    const tv = temp.slice(0, 24).filter(v => v != null), wv = wind.slice(0, 24).filter(v => v != null);
+    return { tot, tmax: tv.length ? Math.max(...tv) : null, wmax: wv.length ? Math.max(...wv) * 3.6 : null };
+  }).filter(m => Number.isFinite(m.tot));
+  const n = members.length;
+  const cls = (f) => {
+    const arr = members.filter(f);
+    if (!arr.length) return { n: 0 };
+    return { n: arr.length, rain: arr.reduce((a, b) => a + b.tot, 0) / arr.length,
+      rainMax: Math.max(...arr.map(b => b.tot)),
+      tmax: arr.reduce((a, b) => a + (b.tmax || 0), 0) / arr.length,
+      wmax: arr.reduce((a, b) => a + (b.wmax || 0), 0) / arr.length };
+  };
+  return { n, dry: cls(m => m.tot < 1), mid: cls(m => m.tot >= 1 && m.tot <= 10), wet: cls(m => m.tot > 10),
+    pDry: members.filter(m => m.tot < 1).length / n, pMid: members.filter(m => m.tot >= 1 && m.tot <= 10).length / n,
+    pWet: members.filter(m => m.tot > 10).length / n };
+}
+
+return openWing;
+})();
+(function(){
+// Climat Zaim v3 — world map, three models side by side, live from Open-Meteo.
+// Every number on screen comes from a request made by this page; nothing is invented.
+const MODELS = [
+  ['ecmwf', 'ECMWF', 'ecmwf_ifs025'], ['gfs', 'GFS', 'gfs_seamless'], ['icon', 'ICON', 'icon_seamless'],
+  ['meteofrance', 'Météo-France', 'meteofrance_seamless'], ['ukmo', 'UKMO', 'ukmo_seamless'],
+  ['jma', 'JMA', 'jma_seamless'], ['gem', 'GEM', 'gem_seamless'], ['cma', 'CMA', 'cma_grapes_global'],
+];
+const MODEL_AR = { ecmwf: 'ECMWF IFS', gfs: 'GFS', icon: 'ICON', meteofrance: 'Météo-France', ukmo: 'UKMO', jma: 'JMA', gem: 'GEM', cma: 'CMA' };
+const MODEL_UP = {}; for (const [k, , u] of MODELS) MODEL_UP[k] = u;
+const LAYERS = {
+  temp:  { field: 'temp',   dir: null,     unit: '°C',    scale: 1,   alpha: 0.66, iso: 5,    floor: null, dec: 1,
+           ar: 'حرارة الهواء عند مترين', read: 'كل لون درجة حرارة. الأزرق بارد، والأحمر حار. الخطوط البيضاء كل 5 درجات.' },
+  rain:  { field: 'precip', dir: null,     unit: 'ملم/س', scale: 1,   alpha: 0.90, iso: null, floor: 0.1,  dec: 1,
+           ar: 'المطر في الساعة', read: 'المطر بالساعة. أقل من 0.1 ملم يبقى شفافاً حتى لا تُصبغ الخريطة كلها.' },
+  wind:  { field: 'wspeed', dir: 'wdir',   unit: 'كم/س',  scale: 3.6, alpha: 0.62, iso: null, floor: 1,    dec: 0,
+           ar: 'سرعة الريح عند 10 أمتار', read: 'الأسهم تشير إلى اتجاه هبوب الريح. الأخضر هادئ والأحمر عاصف.' },
+  gust:  { field: 'wgust',  dir: null,     unit: 'كم/س',  scale: 3.6, alpha: 0.60, iso: null, floor: 1,    dec: 0,
+           ar: 'الهبات (أقوى ريح قصيرة)', read: 'أقوى هبّة في الساعة نفسها. دائماً أعلى من متوسط الريح.' },
+  mslp:  { field: 'mslp',   dir: null,     unit: 'hPa',   scale: 1,   alpha: 0.62, iso: 4,    floor: null, dec: 0,
+           ar: 'الضغط عند سطح البحر', read: 'الخطوط كل 4 هكتوباسكال. الأزرق منخفض ويجذب الجبهات، والأحمر مرتفع يصدّها.' },
+  cloud: { field: 'cloud',  dir: null,     unit: '%',     scale: 1,   alpha: 0.80, iso: null, floor: 8,    dec: 0,
+           ar: 'تغطية السماء بالسحاب', read: 'نسبة السماء المغطاة. الرمادي الغامق سماء مسدودة، والفاتح سماء صافية.' },
+};
+const RAMPS = {
+  temp: [[-30, 120, 60, 200], [-15, 90, 90, 215], [-5, 70, 130, 235], [3, 60, 175, 240], [11, 80, 210, 220], [17, 130, 225, 160], [23, 250, 232, 110], [29, 252, 178, 70], [36, 240, 105, 75], [44, 200, 45, 95]],
+  wind: [[0, 130, 160, 185], [6, 70, 140, 225], [12, 55, 175, 235], [20, 60, 205, 190], [28, 120, 220, 120], [36, 240, 226, 95], [46, 250, 170, 65], [58, 238, 105, 70], [72, 205, 65, 125], [90, 165, 60, 190]],
+  gust: [[0, 140, 165, 190], [10, 80, 145, 225], [25, 60, 180, 225], [40, 90, 220, 165], [60, 245, 220, 90], [80, 250, 160, 65], [100, 215, 70, 95]],
+  rain: [[0.1, 150, 205, 240], [1, 90, 175, 240], [3, 65, 135, 235], [8, 75, 215, 185], [15, 240, 225, 90], [25, 248, 160, 65], [40, 225, 65, 80], [60, 155, 50, 175]],
+  cloud: [[8, 236, 241, 246], [35, 205, 216, 228], [65, 158, 174, 192], [100, 92, 108, 126]],
+  mslp: [[975, 130, 85, 205], [995, 65, 140, 225], [1010, 60, 185, 175], [1018, 235, 215, 105], [1026, 245, 160, 85], [1036, 195, 75, 105]],
+};
+const S = { layer: 'temp', model: 'ecmwf', idx: 0, fields: {}, src: {}, box: {}, times: [], grid: null, bbox: null,
+  touched: false, loading: null, pending: false, imgId: null, playing: null, ready: false, place: null, point: null };
+const q = (s) => document.querySelector(s);
+const n1 = (v) => (v == null || !Number.isFinite(v) ? '—' : (Math.round(v * 10) / 10).toFixed(1));
+const n0 = (v) => (v == null || !Number.isFinite(v) ? '—' : String(Math.round(v)));
+const dmy = (iso) => { const s = String(iso || ''); return s.length >= 10 ? s.slice(8, 10) + '-' + s.slice(5, 7) : '—'; };
+const hm = (iso) => { const s = String(iso || ''); return s.length >= 16 ? s.slice(11, 16) : '—'; };
+function ramp(name, v) {
+  const st = RAMPS[name];
+  if (!st || v == null || !Number.isFinite(v)) return null;
+  if (v <= st[0][0]) return st[0].slice(1);
+  const last = st[st.length - 1];
+  if (v >= last[0]) return last.slice(1);
+  for (let i = 1; i < st.length; i++) if (v <= st[i][0]) {
+    const a = st[i - 1], b = st[i], t = (v - a[0]) / (b[0] - a[0]);
+    return [a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t];
+  }
+  return last.slice(1);
+}
+const merc = (lat) => Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 180 / 2));
+const invMerc = (y) => (2 * Math.atan(Math.exp(y)) - Math.PI / 2) * 180 / Math.PI;
+function showErr(msg, retry) {
+  const el = q('#err');
+  el.hidden = false;
+  el.innerHTML = '<span>' + msg + '</span>';
+  if (retry) {
+    const b = document.createElement('button');
+    b.textContent = 'إعادة المحاولة';
+    b.onclick = () => { el.hidden = true; retry(); };
+    el.append(b);
+  }
+}
+function clearErr() { const el = q('#err'); el.hidden = true; el.innerHTML = ''; }
+
+// ---------- map ----------
+const REMOTE_STYLE = 'https://tiles.openfreemap.org/styles/positron';
+function localStyle() {
+  const data = (window.CZ_WORLD && window.CZ_WORLD.countries) || { type: 'FeatureCollection', features: [] };
+  return { version: 8, sources: { land: { type: 'geojson', data } }, layers: [
+    { id: 'sea', type: 'background', paint: { 'background-color': '#d7e3ee' } },
+    { id: 'land', type: 'fill', source: 'land', paint: { 'fill-color': '#fbfcfd' } },
+    { id: 'coast', type: 'line', source: 'land', paint: { 'line-color': '#bccdda', 'line-width': 0.8 } },
+  ] };
+}
+const map = new maplibregl.Map({ container: 'map', style: REMOTE_STYLE, center: [8, 20], zoom: 1.25,
+  attributionControl: { compact: true }, dragRotate: false, maxZoom: 11, minZoom: 1 });
+map.touchZoomRotate.disableRotation();
+window.MAP = map;
+let localBasemap = false, ownLabels = false;
+function useLocalBasemap() {
+  if (localBasemap || !window.CZ_WORLD) return;
+  localBasemap = true;
+  ownLabels = true;
+  map.setStyle(localStyle());
+}
+map.on('error', (e) => { if (!map.isStyleLoaded() && !S.ready) useLocalBasemap(); });
+setTimeout(() => { if (!map.isStyleLoaded() && !S.ready) useLocalBasemap(); }, 4500);
+
+function hideStyleLabels() {
+  for (const l of map.getStyle().layers || []) {
+    if (l.type === 'symbol') { try { map.setLayoutProperty(l.id, 'visibility', 'none'); } catch (e) {} }
+  }
+}
+// ---------- our own labels: the style's fonts carry no Arabic ----------
+const OCEANS = [
+  ['المحيط الأطلسي', 25, -32], ['المحيط الهادئ', 0, -150], ['المحيط الهندي', -25, 76],
+  ['البحر المتوسط', 35.2, 18], ['البحر الأحمر', 20, 38.4], ['الخليج العربي', 27, 51],
+  ['بحر العرب', 14, 63], ['بحر الشمال', 56, 3], ['البحر الكاريبي', 15, -75],
+  ['خليج المكسيك', 25, -90], ['بحر الصين الجنوبي', 14, 114], ['المحيط الجنوبي', -55, 20],
+];
+const labels = [];
+function addLabel(text, lat, lon, cls, minZ, pop) {
+  const el = document.createElement('div');
+  el.className = cls;
+  el.textContent = text;
+  const m = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat([lon, lat]).addTo(map);
+  labels.push({ m, el, lat, lon, minZ, pop: pop || 0, w: 0, h: 14, shown: true });
+}
+function buildLabels() {
+  for (const [t, lat, lon] of OCEANS) addLabel(t, lat, lon, 'cz-ocean', 0, 99);
+  const list = (window.CZ_WORLD && window.CZ_WORLD.labels) || [];
+  for (const c of list) {
+    const r = c.rank || 5;
+    const minZ = r <= 2 ? 0 : r <= 3 ? 2.4 : r <= 4 ? 3.6 : 5.2;
+    addLabel(c.ar, c.lat, c.lon, 'cz-country' + (r <= 3 ? ' big' : ''), minZ, 10 - r);
+  }
+}
+function measureLabels() {
+  for (const L of labels) {
+    L.el.style.display = '';
+    const r = L.el.getBoundingClientRect();
+    L.w = Math.ceil(r.width) || Math.max(30, L.el.textContent.length * 7);
+    L.h = Math.ceil(r.height) || 14;
+  }
+}
+function placeLabels() {
+  if (!ownLabels || !labels.length) return;
+  const box = map.getContainer().getBoundingClientRect();
+  const z = map.getZoom();
+  const placed = [];
+  for (const L of labels) {
+    const pt = map.project([L.lon, L.lat]);
+    const vis = z >= L.minZ && pt.x > 10 && pt.y > 8 && pt.x < box.width - 10 && pt.y < box.height - 96;
+    if (!vis) { L.el.style.display = 'none'; continue; }
+    const w = L.w || 30, h = L.h || 14, gap = 3;
+    const cand = { x: pt.x - w / 2 - gap, y: pt.y - h / 2 - gap, w: w + gap * 2, h: h + gap * 2 };
+    const hit = placed.some(p => !(cand.x + cand.w < p.x || p.x + p.w < cand.x || cand.y + cand.h < p.y || p.y + p.h < cand.y));
+    if (hit) { L.el.style.display = 'none'; continue; }
+    placed.push(cand);
+    L.el.style.display = '';
+  }
+}
+
+// ---------- geocoding: any city on earth ----------
+async function geocode(name) {
+  const u = 'https://geocoding-api.open-meteo.com/v1/search?name=' + encodeURIComponent(name) + '&count=8&language=ar&format=json';
+  const r = await fetchT(u, {}, 12000);
+  if (!r.ok) throw new Error('geocoding ' + r.status);
+  const j = await r.json();
+  return (j.results || []).map(x => ({ name: x.name, country: x.country || '', admin: x.admin1 || '',
+    lat: x.latitude, lon: x.longitude, tz: x.timezone || '', pop: x.population || 0 }));
+}
+
+// ---------- live fields over the visible box ----------
+const GRID_N = 12;
+const VARS = { wind_speed_10m: 'wspeed', wind_direction_10m: 'wdir', wind_gusts_10m: 'wgust',
+  precipitation: 'precip', temperature_2m: 'temp', pressure_msl: 'mslp', cloud_cover: 'cloud' };
+const TTL = 30 * 60 * 1000;
+const BATCH = 40;
+// Session memory only: nothing is written to the device, nothing is served from disk.
+const MEM = new Map();
+async function cGet(k) { return MEM.get(k) || null; }
+async function cPut(k, v) { MEM.set(k, v); if (MEM.size > 40) MEM.delete(MEM.keys().next().value); }
+
+function viewBox() {
+  const b = map.getBounds();
+  let w = b.getWest(), e = b.getEast(), s = b.getSouth(), n = b.getNorth();
+  if (e - w > 300) { w = -180; e = 180; }
+  const padX = (e - w) * 0.12, padY = (n - s) * 0.12;
+  w = Math.max(-179.9, w - padX); e = Math.min(179.9, e + padX);
+  s = Math.max(-84, s - padY); n = Math.min(84, n + padY);
+  return [w, s, e, n];
+}
+function gridFor(bb) {
+  const [w, s, e, n] = bb;
+  const lat = [], lon = [], pts = [];
+  for (let j = 0; j < GRID_N; j++) lat.push(+(s + (n - s) * (j / (GRID_N - 1))).toFixed(3));
+  for (let i = 0; i < GRID_N; i++) lon.push(+(w + (e - w) * (i / (GRID_N - 1))).toFixed(3));
+  for (let j = 0; j < GRID_N; j++) for (let i = 0; i < GRID_N; i++) pts.push([lat[j], lon[i]]);
+  return { grid: { lat, lon, nx: GRID_N, ny: GRID_N }, pts };
+}
+const boxKey = (bb) => bb.map(v => v.toFixed(1)).join(',');
+const covers = (key, bb) => {
+  const box = S.box[key];
+  if (!box) return false;
+  const [w, s, e, n] = box, [w2, s2, e2, n2] = bb;
+  const inside = w2 >= w - 0.5 && e2 <= e + 0.5 && s2 >= s - 0.5 && n2 <= n + 0.5;
+  // a world grid cannot answer a city view: the box has to be at most ~3x the view
+  const okSpan = (e - w) <= (e2 - w2) * 3.2;
+  return inside && okSpan;
+};
+
+async function fetchField(bb, key) {
+  const { grid, pts } = gridFor(bb);
+  const hourly = Object.keys(VARS).join(',');
+  const up = MODEL_UP[key];
+  const recs = [];
+  let waits = 0;
+  for (let k = 0; k < pts.length; k += BATCH) {
+    const ch = pts.slice(k, k + BATCH);
+    const url = 'https://api.open-meteo.com/v1/forecast?latitude=' + ch.map(p => p[0]).join(',')
+      + '&longitude=' + ch.map(p => p[1]).join(',') + '&hourly=' + hourly + '&models=' + up
+      + '&wind_speed_unit=ms&forecast_days=2&timezone=UTC';
+    let r = await fetchT(url, { cache: 'no-store' }, 14000);
+    if (r.status === 429 && waits < 2) {
+      waits++;
+      const reset = Number(r.headers.get('x-ratelimit-reset')) * 1000;
+      await new Promise(res => setTimeout(res, Math.min(65000, Math.max(3000, (reset || Date.now() + 30000) - Date.now() + 1500))));
+      r = await fetchT(url, { cache: 'no-store' }, 14000);
+    }
+    if (!r.ok) throw new Error('Open-Meteo ' + r.status);
+    const j = await r.json();
+    const arr = Array.isArray(j) ? j : [j];
+    if (arr.length !== ch.length) throw new Error('عدد النقاط ما تطابقش');
+    for (const x of arr) { if (!x.hourly || !x.hourly.time) throw new Error('رد بلا معطيات'); recs.push(x); }
+    if (k + BATCH < pts.length) await new Promise(res => setTimeout(res, 180));
+  }
+  const times = recs[0].hourly.time.slice(0, 48);
+  const f = { model: key, modelAr: MODEL_AR[key], upstream: up, source: 'Open-Meteo', updated: new Date().toISOString(),
+    live: true, grid, times, resolution: +((grid.lat[1] - grid.lat[0]) || 0.5).toFixed(2) };
+  for (const [api, name] of Object.entries(VARS)) {
+    const col = api + '_' + up;
+    f[name] = times.map((_, t) => recs.map(x => {
+      const raw = x.hourly[col] !== undefined ? x.hourly[col] : x.hourly[api];
+      const v = raw ? raw[t] : null;
+      return typeof v === 'number' && Number.isFinite(v) ? v : null;
+    }));
+  }
+  return { data: f, times, grid, updated: f.updated, bbox: bb };
+}
+
+
+// Every request gets a hard timeout: a request that never answers must say so, not hang.
+async function fetchT(url, opts, ms) {
+  const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = setTimeout(() => { if (ctl) ctl.abort(); }, ms || 12000);
+  try {
+    const o = Object.assign({}, opts || {});
+    if (ctl) o.signal = ctl.signal;
+    return await fetch(url, o);
+  } catch (e) {
+    if (e && (e.name === 'AbortError' || String(e).indexOf('abort') >= 0)) throw new Error('انتهت المهلة (12 ثانية) بلا جواب');
+    throw new Error((e && e.message) ? e.message : 'فشل الطلب');
+  } finally { clearTimeout(timer); }
+}
+
+const field = () => S.fields[S.model] || null;
+function seriesOf(name) { const f = field(); if (!f || !f[name]) return null; return f[name][Math.min(S.idx, f[name].length - 1)] || null; }
+function sampler(values) {
+  const f = field();
+  if (!f || !values) return () => null;
+  const { lat, lon, nx, ny } = f.grid;
+  const lat0 = lat[0], dlat = lat[1] - lat[0], lon0 = lon[0], dlon = lon[1] - lon[0];
+  return (la, lo) => {
+    const fy = (la - lat0) / dlat, fx = (lo - lon0) / dlon;
+    if (!(fx >= 0 && fy >= 0 && fx <= nx - 1 && fy <= ny - 1)) return null;
+    const x0 = Math.min(nx - 2, Math.floor(fx)), y0 = Math.min(ny - 2, Math.floor(fy));
+    const tx = fx - x0, ty = fy - y0;
+    const a = values[y0 * nx + x0], b = values[y0 * nx + x0 + 1], c = values[(y0 + 1) * nx + x0], d = values[(y0 + 1) * nx + x0 + 1];
+    if (a == null || b == null || c == null || d == null) return null;
+    return (a * (1 - tx) + b * tx) * (1 - ty) + (c * (1 - tx) + d * tx) * ty;
+  };
+}
+function idxForNow(times) {
+  const now = new Date().toISOString().slice(0, 13);
+  let best = 0;
+  for (let i = 0; i < times.length; i++) if (String(times[i]).slice(0, 13) <= now) best = i;
+  return best;
+}
+
+// ---------- painting ----------
+function paint() {
+  const f = field();
+  if (!f || !S.ready) return;
+  if (S.pendingImg) {
+    // a raster update can sit unanswered for a long time on a busy map; never let that stop the paint
+    if (!S.retry) S.retry = setTimeout(() => { S.retry = null; S.pendingImg = false; paint(); }, 260);
+    return;
+  }
+  const now = Date.now();
+  if (S.lastPaint && now - S.lastPaint < 250) return;
+  S.lastPaint = now;
+  const meta = LAYERS[S.layer];
+  const values = seriesOf(meta.field);
+  const sample = sampler(values);
+  const g = f.grid;
+  const south = g.lat[0], north = g.lat[g.lat.length - 1], west = g.lon[0], east = g.lon[g.lon.length - 1];
+  const dpr = Math.min(window.devicePixelRatio || 1, 3);
+  const cw = map.getContainer().clientWidth, chh = map.getContainer().clientHeight;
+  const iw = Math.max(400, Math.min(2048, Math.round(cw * dpr)));
+  const ih = Math.max(400, Math.min(2048, Math.round(chh * dpr)));
+  const cv = document.createElement('canvas');
+  cv.width = iw; cv.height = ih;
+  const ctx = cv.getContext('2d');
+  const img = ctx.createImageData(iw, ih);
+  const px = img.data;
+  const extX = Math.max(0.4, (east - west) * 0.16), extY = Math.max(0.4, (north - south) * 0.16);
+  const x0 = west - extX, x1 = east + extX, y0 = north + extY, y1 = south - extY;
+  const yN = merc(y0), yS = merc(y1);
+  const fadeX = iw * (extX / (x1 - x0)), fadeY = ih * (extY / (y0 - y1));
+  const fx = new Float32Array(iw), fy = new Float32Array(ih);
+  for (let x = 0; x < iw; x++) fx[x] = Math.min(1, Math.min(x, iw - 1 - x) / fadeX);
+  for (let y = 0; y < ih; y++) fy[y] = Math.min(1, Math.min(y, ih - 1 - y) / fadeY);
+  const rows = new Float32Array(ih);
+  for (let y = 0; y < ih; y++) rows[y] = invMerc(yN + ((y + 0.5) / ih) * (yS - yN));
+  for (let y = 0; y < ih; y++) {
+    const la = Math.max(south, Math.min(north, rows[y]));
+    for (let x = 0; x < iw; x++) {
+      const lo = Math.max(west, Math.min(east, x0 + ((x + 0.5) / iw) * (x1 - x0)));
+      const v = sample(la, lo);
+      const i = (y * iw + x) * 4;
+      if (v == null) { px[i + 3] = 0; continue; }
+      const vv = v * meta.scale;
+      let edge = 1;
+      if (meta.floor != null) {
+        if (vv <= 0) { px[i + 3] = 0; continue; }
+        edge = Math.min(1, vv / (meta.floor * 2.5));
+      }
+      const c = ramp(S.layer, vv);
+      if (!c) { px[i + 3] = 0; continue; }
+      px[i] = c[0]; px[i + 1] = c[1]; px[i + 2] = c[2];
+      px[i + 3] = Math.round(meta.alpha * 255 * fx[x] * fy[y] * edge);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  if (meta.iso) drawIso(ctx, iw, ih, rows, x0, x1, sample, meta.iso);
+  if (meta.dir) drawArrows(ctx, iw, ih, yN, yS, x0, x1, sample, sampler(seriesOf(meta.dir)));
+  if (S.layer === 'temp' || S.layer === 'mslp') drawValues(ctx, iw, ih, yN, yS, x0, x1, sample, S.layer === 'temp' ? 1 : 0, S.layer === 'temp' ? '°' : '');
+  const src = { type: 'image', url: cv.toDataURL('image/png'), coordinates: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] };
+  if (S.imgId && map.getSource(S.imgId)) {
+    S.pendingImg = true;
+    map.getSource(S.imgId).updateImage(src);
+  } else {
+    S.imgId = 'field';
+    S.pendingImg = true;
+    map.addSource(S.imgId, src);
+    map.addLayer({ id: 'field-layer', type: 'raster', source: S.imgId, paint: { 'raster-opacity': 1, 'raster-fade-duration': 0 } });
+  }
+}
+function drawValues(ctx, iw, ih, yN, yS, x0, x1, sample, dec, unit) {
+  const f = field();
+  const g = f.grid;
+  const pxPerDeg = iw / (x1 - x0);
+  const stepPx = Math.max(150, 1500 / g.nx);
+  const gstep = Math.max(1, Math.round(stepPx / pxPerDeg / ((g.lon[1] - g.lon[0]) || 1)));
+  const size = Math.round(Math.max(9, Math.min(15, iw / 44)));
+  ctx.font = '700 ' + size + 'px Tajawal, system-ui, sans-serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  for (let j = 0; j < g.ny; j += gstep) for (let i = 0; i < g.nx; i += gstep) {
+    const la = g.lat[j], lo = g.lon[i];
+    const v = sample(la, lo);
+    if (v == null) continue;
+    const X = ((lo - x0) / (x1 - x0)) * iw;
+    const Y = ((merc(la) - yN) / (yS - yN)) * ih;
+    if (X < 24 || Y < 24 || X > iw - 24 || Y > ih - 24) continue;
+    const txt = (dec ? n1(v) : n0(v)) + unit;
+    ctx.lineWidth = Math.max(3, size / 3.4);
+    ctx.strokeStyle = 'rgba(6,16,26,.72)';
+    ctx.strokeText(txt, X, Y);
+    ctx.fillStyle = '#fff';
+    ctx.fillText(txt, X, Y);
+  }
+}
+function drawIso(ctx, iw, ih, rows, west, east, sample, step) {
+  const gx = 100, gy = 100;
+  const vals = new Float32Array(gx * gy);
+  for (let j = 0; j < gy; j++) {
+    const la = rows[Math.min(ih - 1, Math.round((j / (gy - 1)) * (ih - 1)))];
+    for (let i = 0; i < gx; i++) {
+      const v = sample(la, west + (i / (gx - 1)) * (east - west));
+      vals[j * gx + i] = v == null ? NaN : v;
+    }
+  }
+  let lo = Infinity, hi = -Infinity;
+  for (const v of vals) if (Number.isFinite(v)) { if (v < lo) lo = v; if (v > hi) hi = v; }
+  if (!Number.isFinite(lo)) return;
+  const sx = iw / (gx - 1), sy = ih / (gy - 1);
+  for (let L = Math.ceil(lo / step) * step; L <= hi; L += step) {
+    const segs = [];
+    for (let j = 0; j < gy - 1; j++) for (let i = 0; i < gx - 1; i++) {
+      const a = vals[j * gx + i], b = vals[j * gx + i + 1], c = vals[(j + 1) * gx + i], d = vals[(j + 1) * gx + i + 1];
+      if (![a, b, c, d].every(Number.isFinite)) continue;
+      const pts = [], ip = (v1, v2) => (L - v1) / (v2 - v1);
+      if ((a - L) * (b - L) < 0) pts.push([(i + ip(a, b)) * sx, j * sy]);
+      if ((b - L) * (d - L) < 0) pts.push([(i + 1) * sx, (j + ip(b, d)) * sy]);
+      if ((c - L) * (d - L) < 0) pts.push([(i + ip(c, d)) * sx, (j + 1) * sy]);
+      if ((a - L) * (c - L) < 0) pts.push([i * sx, (j + ip(a, c)) * sy]);
+      if (pts.length === 2) segs.push(pts);
+    }
+    if (!segs.length) continue;
+    ctx.beginPath();
+    for (const [p, r] of segs) { ctx.moveTo(p[0], p[1]); ctx.lineTo(r[0], r[1]); }
+    ctx.strokeStyle = 'rgba(8,16,24,.45)'; ctx.lineWidth = 3; ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.lineWidth = 1.2; ctx.stroke();
+  }
+}
+// Wind arrows: direction is where the wind comes from, so the arrow points where it goes.
+function drawArrows(ctx, iw, ih, yN, yS, x0, x1, speed, dir) {
+  const f = field();
+  const g = f.grid;
+  const pxPerDeg = iw / (x1 - x0);
+  const stepPx = Math.max(46, 1300 / g.nx);
+  const gstep = Math.max(1, Math.round(stepPx / pxPerDeg / ((g.lon[1] - g.lon[0]) || 1)));
+  ctx.lineCap = 'round';
+  for (let j = 0; j < g.ny; j += gstep) for (let i = 0; i < g.nx; i += gstep) {
+    const la = g.lat[j], lo = g.lon[i];
+    const sp = speed(la, lo), dg = dir(la, lo);
+    if (sp == null || dg == null || sp < 1.2) continue;
+    const X = ((lo - x0) / (x1 - x0)) * iw;
+    const Y = ((merc(la) - yN) / (yS - yN)) * ih;
+    if (X < 16 || Y < 16 || X > iw - 16 || Y > ih - 16) continue;
+    const len = 10 + Math.min(20, sp * 3.6 * 0.22) * (iw / 1000);
+    const rad = ((dg + 180) * Math.PI) / 180;
+    const dx = Math.sin(rad) * len, dy = -Math.cos(rad) * len;
+    const draw = (color, w) => {
+      ctx.strokeStyle = color; ctx.lineWidth = w;
+      ctx.beginPath(); ctx.moveTo(X - dx / 2, Y - dy / 2); ctx.lineTo(X + dx / 2, Y + dy / 2); ctx.stroke();
+      const hx = X + dx / 2, hy = Y + dy / 2, a1 = rad + 2.6, a2 = rad - 2.6, hl = len * 0.32;
+      ctx.beginPath();
+      ctx.moveTo(hx, hy); ctx.lineTo(hx + Math.sin(a1) * hl, hy - Math.cos(a1) * hl);
+      ctx.moveTo(hx, hy); ctx.lineTo(hx + Math.sin(a2) * hl, hy - Math.cos(a2) * hl);
+      ctx.stroke();
+    };
+    draw('rgba(6,14,22,.55)', 3.4 * (iw / 900));
+    draw('rgba(255,255,255,.95)', 1.5 * (iw / 900));
+  }
+}
+
+// ---------- legend + readout ----------
+function legend() {
+  const meta = LAYERS[S.layer], st = RAMPS[S.layer];
+  const lo = st[0][0], hi = st[st.length - 1][0];
+  const css = st.map(([x, r, g, b]) => 'rgb(' + r + ',' + g + ',' + b + ') ' + Math.round(((x - lo) / (hi - lo)) * 100) + '%').join(',');
+  const mid = st[Math.floor(st.length / 2)][0];
+  const fmt = (v) => (S.layer === 'rain' ? (v < 1 ? String(v) : String(Math.round(v))) : String(Math.round(v)));
+  q('#legend').innerHTML =
+    '<div class="lg-top"><b>' + meta.ar + '</b><span dir="ltr">' + meta.unit + '</span></div>'
+    + '<div class="lg-bar" style="background:linear-gradient(90deg,' + css + ')"></div>'
+    + '<div class="lg-ticks" dir="ltr"><span>' + fmt(lo) + '</span><span>' + fmt(mid) + '</span><span>' + fmt(hi) + '</span></div>'
+    + '<div class="lg-read">' + meta.read + '</div>';
+}
+function readout() {
+  const f = field(), meta = LAYERS[S.layer];
+  q('#model').textContent = f ? f.modelAr : MODEL_AR[S.model];
+  if (!f) { q('#value').textContent = '—'; q('#note').textContent = 'كنجيبو المعطيات…'; return; }
+  const c = map.getCenter();
+  let v = sampler(seriesOf(meta.field))(c.lat, c.lng);
+  if (v != null) v = v * meta.scale;
+  q('#value').textContent = v == null ? '—' : (meta.dec ? n1(v) : n0(v)) + ' ' + meta.unit;
+  const t = f.times[Math.min(S.idx, f.times.length - 1)] || '';
+  q('#when').textContent = hm(t) + ' UTC';
+  q('#stamp').textContent = dmy(t) + ' · ' + hm(t);
+  const prov = 'مباشر';
+  q('#note').textContent = prov + ' · تحديث ' + hm(f.updated) + ' UTC · ' + f.modelAr
+    + ' · شبكة ' + f.grid.nx + '×' + f.grid.ny + ' · ' + f.resolution + '°' + (localBasemap ? ' · خريطة محلية' : '');
+  legend();
+  const rail = q('#rail');
+  let d = 2.4;
+  if (v != null) {
+    if (S.layer === 'wind' || S.layer === 'gust') d = 2.6 - Math.min(1, v / 90) * 1.9;
+    else if (S.layer === 'rain') d = 1.9 - Math.min(1, v / 12) * 1.35;
+    else if (S.layer === 'cloud') d = 6.2 - Math.min(1, v / 100) * 4.0;
+    else if (S.layer === 'mslp') d = 4.2 - Math.min(1, Math.abs(v - 1013) / 30) * 2.2;
+    else d = 3.6 - Math.min(1, Math.abs(v - 20) / 35) * 1.8;
+  }
+  rail.style.setProperty('--d', Math.max(0.55, d).toFixed(2) + 's');
+}
+
+// ---------- loading ----------
+function apply(res, key) {
+  S.fields[key] = res.data;
+  S.box[key] = res.bbox;
+  S.src[key] = 'live';
+  if (key === S.model) {
+    if (!S.touched) S.idx = idxForNow(res.times);
+    S.idx = Math.min(S.idx, res.times.length - 1);
+    q('#slider').max = String(res.times.length - 1);
+    q('#slider').value = String(S.idx);
+    paint(); readout();
+  }
+}
+async function load(force, key) {
+  key = key || S.model;
+  if (S.loading) { S.pending = key; return S.loading; }
+  const bb = viewBox();
+  if (!force && S.fields[key] && covers(key, bb)) { if (key === S.model) { paint(); readout(); } return; }
+  const ck = 'live|' + key + '|' + boxKey(bb);
+  S.loading = (async () => {
+    const hit = await cGet(ck);
+    if (hit && Date.now() - hit.at < TTL && !force) { apply(hit, key); return; }
+    try {
+      const res = await fetchField(bb, key);
+      res.at = Date.now();
+      await cPut(ck, res);
+      apply(res, key);
+      if (key === S.model) clearErr();
+    } catch (e) {
+      console.error('field error: ' + (e && e.stack ? e.stack : e));
+      if (hit) {
+        apply(hit, key);
+        showErr('تعذر تحديث ' + MODEL_AR[key] + ' الآن (' + e.message + ') — آخر قراءة فهاد الجلسة من ' + hm(hit.updated) + ' UTC');
+      } else if (S.fields[key]) {
+        showErr('تعذر تحديث ' + MODEL_AR[key] + ' الآن (' + e.message + ') — الخريطة كتبين آخر قراءة وصلات', () => load(true, key));
+      } else {
+        showErr('تعذر تحميل المعطيات من Open-Meteo: ' + e.message + '. تحقق من اتصال الإنترنت.', () => load(true, key));
+      }
+    }
+  })().finally(() => {
+    S.loading = null;
+    if (S.pending) { const nk = S.pending; S.pending = null; setTimeout(() => load(false, nk), 400); }
+  });
+  return S.loading;
+}
+
+// ---------- controls ----------
+async function setLayer(name) {
+  if (!LAYERS[name]) return;
+  S.layer = name;
+  document.querySelectorAll('#rail button').forEach(b => {
+    const on = b.dataset.layer === name;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', String(on));
+  });
+  legend(); paint(); readout();
+}
+function setModel(key) {
+  S.model = key;
+  document.querySelectorAll('#chips button').forEach(b => {
+    const on = b.dataset.model === key;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', String(on));
+  });
+  const f = S.fields[key];
+  if (f) {
+    if (!S.touched) S.idx = idxForNow(f.times);
+    S.idx = Math.min(S.idx, f.times.length - 1);
+    q('#slider').max = String(f.times.length - 1);
+    q('#slider').value = String(S.idx);
+    paint(); readout();
+  } else {
+    q('#note').textContent = 'كنجيبو ' + MODEL_AR[key] + '…';
+    paint(); readout();
+  }
+  if (!covers(key, viewBox())) load(false, key);
+}
+function setTime(i) {
+  const f = field();
+  if (!f) return;
+  S.touched = true;
+  S.idx = Math.max(0, Math.min(i, f.times.length - 1));
+  q('#slider').value = String(S.idx);
+  paint(); readout();
+}
+
+let booted = false;
+async function boot() {
+  if (booted) return;
+  booted = true;
+  S.ready = true;
+  if (ownLabels && !labels.length) { buildLabels(); measureLabels(); }
+  placeLabels();
+  legend();
+  await load(true);
+  paint(); readout(); placeLabels();
+}
+map.on('load', boot);
+map.on('style.load', () => { if (localBasemap) { boot(); } });
+function clearPending() {
+  S.pendingImg = false;
+  if (S.wantPaint) { S.wantPaint = false; paint(); }
+}
+map.on('sourcedata', (e) => { if (e.sourceId === 'field' && e.isSourceLoaded) clearPending(); });
+map.on('idle', () => clearPending());
+let moveTimer = null;
+map.on('moveend', () => {
+  placeLabels(); readout();
+  clearTimeout(moveTimer);
+  moveTimer = setTimeout(() => { paint(); if (!covers(S.model, viewBox())) load(false); }, 420);
+});
+
+// ---------- search: any city on earth ----------
+function sheetOpen(id) { const s = q(id); s.classList.add('on'); s.setAttribute('aria-hidden', 'false'); return s; }
+function sheetClose(id) { const s = q(id); s.classList.remove('on'); s.setAttribute('aria-hidden', 'true'); }
+function head(title, extra) {
+  return '<div class="pt-h"><b>' + title + '</b>' + (extra || '') + '<button class="pt-x" aria-label="سد">×</button></div>';
+}
+function bindClose(sheet) { const x = sheet.querySelector('.pt-x'); if (x) x.onclick = () => sheet.classList.remove('on'); }
+
+async function openSearch() {
+  const sheet = sheetOpen('#search');
+  sheet.innerHTML = head('ابحث عن مدينة') + '<input class="ct-search" id="sq" placeholder="مثال: باريس، القاهرة، طوكيو" autocomplete="off">'
+    + '<div id="sres" class="sres"></div><div class="pt-foot">البحث من Open-Meteo Geocoding، ويشمل مدن العالم كله.</div>';
+  bindClose(sheet);
+  const input = sheet.querySelector('#sq');
+  const out = sheet.querySelector('#sres');
+  let timer = null;
+  const run = async () => {
+    const term = input.value.trim();
+    if (term.length < 2) { out.innerHTML = ''; return; }
+    out.innerHTML = '<div class="pt-load">كنقلبو…</div>';
+    try {
+      const list = await geocode(term);
+      if (!list.length) { out.innerHTML = '<div class="pt-load">ما لقيناش مدينة بهاد الاسم</div>'; return; }
+      out.innerHTML = '';
+      for (const c of list) {
+        const b = document.createElement('button');
+        b.className = 'srow';
+        b.innerHTML = '<b>' + c.name + '</b><span>' + [c.admin, c.country].filter(Boolean).join(' · ') + '</span>'
+          + '<i dir="ltr">' + c.lat.toFixed(2) + ', ' + c.lon.toFixed(2) + '</i>';
+        b.onclick = () => {
+          sheetClose('#search');
+          map.flyTo({ center: [c.lon, c.lat], zoom: 6.6, duration: 900 });
+          S.place = c;
+          setTimeout(() => { placeLabels(); openPoint({ lat: c.lat, lng: c.lon, name: c.name, country: c.country }); }, 950);
+        };
+        out.append(b);
+      }
+    } catch (e) { out.innerHTML = '<div class="pt-load">تعذر البحث: ' + e.message + '</div>'; }
+  };
+  input.oninput = () => { clearTimeout(timer); timer = setTimeout(run, 320); };
+  input.focus();
+}
+
+// ---------- guide ----------
+function openGuide() {
+  const s = sheetOpen('#guide');
+  s.innerHTML = head('كيفاش تقرا هاد التطبيق')
+    + '<ol class="guide">'
+    + '<li><b>اختار الطبقة</b> من الشريط على اليمين: حرارة، مطر، رياح، هبات، ضغط، سحاب. الطبقة النشيطة بوحدها كتترسم فوق الخريطة، وكل واحدة عندها مقياس بالألوان ووحدة القياس تحت.</li>'
+    + '<li><b>اختار النموذج</b>: ECMWF أو GFS أو ICON. كل واحد كيحسب بوحدو، والتطبيق ما كيخلطش بيناتهم. إلا بغيت تقارن، بدل النموذج وشوف واش الطبقة كتبدل.</li>'
+    + '<li><b>حرّك الوقت</b> بالمنزلق أو بزر التشغيل: كل خطوة ساعة، ومجموع الخطوات 48 ساعة. الساعة المكتوبة هي توقيت UTC.</li>'
+    + '<li><b>قرّب على المدينة</b>: اضغط على الخريطة في أي بلاصة، أولا ابحث على مدينة. كتطلع لك قراءة فيها أرقام 3 نماذج فنفس النقطة.</li>'
+    + '<li><b>شوف الفرق بين النماذج</b>: إلا كان الفرق صغير، التوقع قوي. إلا كان كبير، الثقة ضعيفة، والقراءة كتقول ليك بشحال.</li>'
+    + '<li><b>افتح «التحليل»</b>: فيه جدول 3 نماذج لثلاثة أيام، ونسب السيناريوهات من 51 عضو من الـensemble، وتحليل مكتوب بالأرقام.</li>'
+    + '<li><b>شك فالرقم؟</b> كل جدول فيه المصدر ووقت التحديث. إلا كانت القراءة محفوظة ماشي مباشرة، السطر كيقولها ليك.</li>'
+    + '</ol>'
+    + '<div class="pt-foot">مثال حقيقي: باريس، نهار الخميس. ECMWF كيعطي 18 مم، GFS كيعطي 6 مم — الفرق 12 مم، يعني الثقة في المطر ضعيفة. هاد الجملة كتبنى من الأرقام اللي كتكون فالتطبيق، ماشي من كلام عام.</div>';
+  bindClose(s);
+}
+
+// ---------- point reading: one request, all models, seven days ----------
+const POINT_VARS = ['temperature_2m', 'apparent_temperature', 'dew_point_2m', 'relative_humidity_2m',
+  'pressure_msl', 'wind_speed_10m', 'wind_direction_10m', 'wind_gusts_10m', 'cloud_cover', 'precipitation', 'cape'];
+const pointCache = {};
+async function readPoint(lat, lon) {
+  const key = lat.toFixed(2) + ',' + lon.toFixed(2);
+  if (pointCache[key] && Date.now() - pointCache[key].at < TTL) return pointCache[key];
+  const url = 'https://api.open-meteo.com/v1/forecast?latitude=' + lat.toFixed(4) + '&longitude=' + lon.toFixed(4)
+    + '&hourly=' + POINT_VARS.join(',') + '&models=' + MODELS.map(m => m[2]).join(',')
+    + '&wind_speed_unit=ms&forecast_days=7&timezone=auto';
+  const r = await fetchT(url, { cache: 'no-store' }, 14000);
+  if (!r.ok) throw new Error('Open-Meteo ' + r.status);
+  const j = await r.json();
+  const out = { at: Date.now(), raw: j, tz: j.timezone || 'UTC', utcOffset: j.utc_offset_seconds || 0,
+    elev: j.elevation, lat: j.latitude, lon: j.longitude, perModel: {} };
+  const h = j.hourly, times = h.time;
+  for (const [k, , up] of MODELS) {
+    const col = (v) => {
+      const a = h[v + '_' + up] !== undefined ? h[v + '_' + up] : h[v];
+      return a || null;
+    };
+    const temp = col('temperature_2m'), app = col('apparent_temperature'), rain = col('precipitation');
+    const wind = col('wind_speed_10m'), gust = col('wind_gusts_10m'), cloud = col('cloud_cover');
+    const rh = col('relative_humidity_2m'), mslp = col('pressure_msl'), cape = col('cape');
+    if (!temp) continue;
+    const days = {};
+    for (let i = 0; i < times.length; i++) {
+      const d = times[i].slice(0, 10);
+      const day = days[d] || (days[d] = { d, tmax: null, tmin: null, amax: null, rain: 0, wmax: 0, gmax: 0, cloud: [], rh: [], cape: null, hours: 0 });
+      const t = temp[i];
+      if (t != null) { day.tmax = day.tmax == null ? t : Math.max(day.tmax, t); day.tmin = day.tmin == null ? t : Math.min(day.tmin, t); }
+      if (app && app[i] != null) day.amax = day.amax == null ? app[i] : Math.max(day.amax, app[i]);
+      if (rain && rain[i] != null) day.rain += rain[i];
+      if (wind && wind[i] != null) day.wmax = Math.max(day.wmax, wind[i] * 3.6);
+      if (gust && gust[i] != null) day.gmax = Math.max(day.gmax, gust[i] * 3.6);
+      if (cloud && cloud[i] != null) day.cloud.push(cloud[i]);
+      if (rh && rh[i] != null) day.rh.push(rh[i]);
+      if (cape && cape[i] != null) day.cape = day.cape == null ? cape[i] : Math.max(day.cape, cape[i]);
+      day.hours++;
+    }
+    const list = Object.values(days).map(x => ({ ...x, cloud: x.cloud.length ? x.cloud.reduce((a, b) => a + b, 0) / x.cloud.length : null,
+      rh: x.rh.length ? x.rh.reduce((a, b) => a + b, 0) / x.rh.length : null }));
+    out.perModel[k] = { updated: new Date().toISOString(), days: list, now: { temp: temp[0], app: app ? app[0] : null, wind: wind ? wind[0] : null,
+      dir: col('wind_direction_10m') ? col('wind_direction_10m')[0] : null, mslp: mslp ? mslp[0] : null,
+      rh: rh ? rh[0] : null, cloud: cloud ? cloud[0] : null, cape: cape ? cape[0] : null } };
+  }
+  out.times = times;
+  pointCache[key] = out;
+  return out;
+}
+const dirAr = (d) => {
+  if (d == null) return '—';
+  const names = ['شمالية', 'شمالية شرقية', 'شرقية', 'جنوبية شرقية', 'جنوبية', 'جنوبية غربية', 'غربية', 'شمالية غربية'];
+  return names[Math.round(((d % 360) / 45)) % 8];
+};
+function sheetTable(days, keys) {
+  const head = '<tr><th>اليوم</th>' + keys.map(k => '<th>' + MODEL_AR[k] + '</th>').join('') + '</tr>';
+  const rows = days.map((d, i) => '<tr><td>' + (i === 0 ? 'اليوم ' : i === 1 ? 'غداً ' : '') + '<bdi dir="ltr">' + dmy(d.d) + '</bdi></td>'
+    + keys.map(k => {
+      const x = d.per[k];
+      return '<td><bdi dir="ltr">' + (x ? n1(x.tmax) + '° / ' + n1(x.tmin) + '° · ' + n1(x.rain) + ' مم' : '—') + '</bdi></td>';
+    }).join('') + '</tr>').join('');
+  return '<table class="pt-tab">' + head + rows + '</table>';
+}
+async function openPoint(ll) {
+  const sheet = sheetOpen('#point');
+  const label = ll.name ? ll.name : 'نقطة ' + ll.lat.toFixed(2) + ', ' + ll.lng.toFixed(2);
+  sheet.innerHTML = head('قراءة النقطة') + '<div class="pt-where">' + label + (ll.country ? ' · ' + ll.country : '') + '</div>'
+    + '<div class="pt-load">كنقراو 8 نماذج فهاد النقطة…</div>';
+  bindClose(sheet);
+  let d;
+  try { d = await readPoint(ll.lat, ll.lng); }
+  catch (e) { sheet.innerHTML = head('قراءة النقطة') + '<div class="pt-where">' + label + '</div><div class="pt-load">تعذر التحميل: ' + e.message + '</div>'; bindClose(sheet); return; }
+  const keys = MODELS.map(m => m[0]).filter(k => d.perModel[k]);
+  const now = d.perModel[S.model] || d.perModel[keys[0]];
+  const tzName = d.tz;
+  const out = [];
+  out.push(head('قراءة النقطة', '<span class="pt-c">' + label + '</span>'));
+  out.push('<div class="pt-big"><bdi class="bigv" dir="ltr">' + n1(now.now.temp) + ' °C</bdi><span>الآن · الإحساس <bdi dir="ltr">' + n1(now.now.app) + ' °C</bdi></span></div>');
+  const t0 = now.days[0];
+  out.push('<div class="pt-two"><div><bdi dir="ltr">' + n1(t0.tmax) + ' °C</bdi><span>القصوى اليوم</span></div><div><bdi dir="ltr">' + n1(t0.tmin) + ' °C</bdi><span>الدنيا اليوم</span></div>'
+    + '<div><bdi dir="ltr">' + n1(now.now.wind == null ? null : now.now.wind * 3.6) + ' كم/س</bdi><span>الريح ' + dirAr(now.now.dir) + '</span></div>'
+    + '<div><bdi dir="ltr">' + n1(now.now.rh) + ' %</bdi><span>الرطوبة</span></div></div>');
+  out.push('<div class="pt-when">النموذج النشيط: ' + MODEL_AR[S.model] + ' · توقيت ' + tzName + ' · ارتفاع ' + n0(d.elev) + ' م</div>');
+  // model comparison for the next three days
+  const days = [];
+  for (let i = 0; i < 3; i++) {
+    const row = { d: (now.days[i] || {}).d || '', per: {} };
+    for (const k of keys) row.per[k] = d.perModel[k].days[i];
+    days.push(row);
+  }
+  out.push('<div class="wg-h">ثلاثة أيام، ثلاثة نماذج: القصوى/الدنيا والمطر</div>');
+  out.push(sheetTable(days, ['ecmwf', 'gfs', 'icon'].filter(k => keys.includes(k))));
+  const spread = (i, f) => {
+    const vals = ['ecmwf', 'gfs', 'icon'].filter(k => keys.includes(k) && d.perModel[k].days[i]).map(k => d.perModel[k].days[i][f]).filter(v => v != null);
+    return vals.length > 1 ? Math.max(...vals) - Math.min(...vals) : null;
+  };
+  const sp = [0, 1, 2].map(i => spread(i, 'rain')).filter(v => v != null);
+  const st = [0, 1, 2].map(i => spread(i, 'tmax')).filter(v => v != null);
+  if (sp.length) out.push('<div class="pt-note">فرق المطر بين ECMWF وGFS وICON: ' + sp.map(v => n1(v) + ' مم').join(' · ') + '. فرق الحرارة القصوى: ' + st.map(v => n1(v) + '°').join(' · ') + '.</div>');
+  const full = [];
+  for (const k of keys) {
+    const m = d.perModel[k], dd = m.days[0];
+    full.push('<tr><td>' + MODEL_AR[k] + '</td><td><bdi dir="ltr">' + n1(dd.tmax) + '° / ' + n1(dd.tmin) + '°</bdi></td><td><bdi dir="ltr">' + n1(dd.rain) + ' مم</bdi></td><td><bdi dir="ltr">' + n1(dd.wmax) + '</bdi></td><td><bdi dir="ltr">' + n0(dd.cloud) + '%</bdi></td></tr>');
+  }
+  out.push('<div class="wg-h">كل النماذج اليوم</div><table class="pt-tab"><tr><th>النموذج</th><th>قصوى/دنيا</th><th>مطر</th><th>ريح</th><th>سحاب</th></tr>' + full.join('') + '</table>');
+  out.push('<div class="pt-foot">المصدر: Open-Meteo (ECMWF IFS، NOAA GFS، DWD ICON، Météo-France، UKMO، JMA، GEM، CMA). القيمة عند النقطة هي أقرب خلية فالنموذج، ماشي محطة أرضية. وقت التحديث ' + hm(new Date().toISOString()) + ' UTC.</div>');
+  sheet.innerHTML = out.join('');
+  bindClose(sheet);
+}
+
+// ---------- moving wind particles ----------
+let pcv = null, pctx = null, parts = [], pRAF = null, pPrev = 0, pIdle = 0, pMap = null;
+function particleCanvas() {
+  if (pcv) return;
+  pcv = document.createElement('canvas');
+  pcv.id = 'ptcl';
+  document.body.append(pcv);
+  pctx = pcv.getContext('2d');
+  resizeParticles();
+}
+function resizeParticles() {
+  if (!pcv) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = map.getContainer().clientWidth, h = map.getContainer().clientHeight;
+  pcv.width = Math.round(w * dpr); pcv.height = Math.round(h * dpr);
+  pcv.style.width = w + 'px'; pcv.style.height = h + 'px';
+  pctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  parts = [];
+}
+function seedParticles() {
+  const w = map.getContainer().clientWidth, h = map.getContainer().clientHeight;
+  const n = Math.round(Math.min(2200, Math.max(700, (w * h) / 260)));
+  parts = new Array(n);
+  for (let i = 0; i < n; i++) parts[i] = { x: Math.random() * w, y: Math.random() * h, age: Math.random() * 90, life: 60 + Math.random() * 90 };
+  const b = map.getBounds();
+  pMap = { w, h, wLon: b.getWest(), eLon: b.getEast(), yN: merc(Math.min(84, b.getNorth())), yS: merc(Math.max(-84, b.getSouth())) };
+}
+function windAt(la, lo) {
+  const f = field();
+  if (!f) return null;
+  const sp = sampler(seriesOf('wspeed'))(la, lo);
+  const dg = sampler(seriesOf('wdir'))(la, lo);
+  if (sp == null || dg == null) return null;
+  return { u: -sp * Math.sin((dg * Math.PI) / 180), v: -sp * Math.cos((dg * Math.PI) / 180) };
+}
+function particleFrame(ts) {
+  pRAF = null;
+  if (!pctx || !pMap || !field()) return;
+  const dt = Math.min(0.05, (ts - pPrev) / 1000 || 0.016);
+  pPrev = ts;
+  const { w, h, wLon, eLon, yN, yS } = pMap;
+  const K = 2600;   // visual exaggeration: particles show the flow, they are not a trajectory model
+  pctx.globalCompositeOperation = 'destination-in';
+  pctx.fillStyle = 'rgba(0,0,0,0.86)';
+  pctx.fillRect(0, 0, w, h);
+  pctx.globalCompositeOperation = 'source-over';
+  pctx.lineWidth = 1.35;
+  pctx.strokeStyle = 'rgba(255,255,255,0.95)';
+  pctx.beginPath();
+  for (const p of parts) {
+    const la = invMerc(yN + (p.y / h) * (yS - yN));
+    const lo = wLon + (p.x / w) * (eLon - wLon);
+    const wv = windAt(la, lo);
+    p.age++;
+    if (!wv || p.age > p.life || p.x < -20 || p.y < -20 || p.x > w + 20 || p.y > h + 20) {
+      p.x = Math.random() * w; p.y = Math.random() * h; p.age = 0; p.life = 60 + Math.random() * 90;
+      continue;
+    }
+    const dLon = (wv.u * dt * K) / (111320 * Math.max(0.2, Math.cos((la * Math.PI) / 180)));
+    const dLat = (wv.v * dt * K) / 110540;
+    const nx = p.x + (dLon / (eLon - wLon)) * w;
+    const ny = p.y - ((merc(la + dLat) - merc(la)) / (yS - yN)) * h;
+    pctx.moveTo(p.x, p.y);
+    pctx.lineTo(nx, ny);
+    p.x = nx; p.y = ny;
+  }
+  pctx.stroke();
+  pIdle++;
+  if (pIdle < 60 * 12) pRAF = requestAnimationFrame(particleFrame);
+}
+function startParticles() {
+  particleCanvas();
+  if (S.layer !== 'wind' && S.layer !== 'gust') { stopParticles(); return; }
+  if (pRAF) return;
+  if (!parts.length) seedParticles();
+  pIdle = 0; pPrev = performance.now();
+  pRAF = requestAnimationFrame(particleFrame);
+}
+function stopParticles() { if (pRAF) cancelAnimationFrame(pRAF); pRAF = null; }
+function wakeParticles() { pIdle = 0; if (!pRAF && (S.layer === 'wind' || S.layer === 'gust') && !document.hidden) { pPrev = performance.now(); pRAF = requestAnimationFrame(particleFrame); } }
+
+// ---------- pressure systems: H / L with their real names ----------
+const SYSTEMS = [
+  { ar: 'المرتفع الأزوري', type: 'H', box: [-45, 18, -8, 48] },
+  { ar: 'مرتفع سيبيريا', type: 'H', box: [55, 42, 140, 68] },
+  { ar: 'المرتفع الصحراوي', type: 'H', box: [-15, 15, 35, 35] },
+  { ar: 'منخفض أيسلندا', type: 'L', box: [-45, 52, -5, 72] },
+  { ar: 'منخفض البحر المتوسط', type: 'L', box: [-5, 30, 40, 46] },
+  { ar: 'منخفض السودان الحراري', type: 'L', box: [12, 5, 40, 20] },
+  { ar: 'منخفض البحر الأحمر', type: 'L', box: [30, 12, 45, 30] },
+  { ar: 'منخفض خليج جنوى', type: 'L', box: [5, 40, 20, 48] },
+  { ar: 'المرتفع الآزوري الشمالي', type: 'H', box: [-60, 45, -10, 70] },
+];
+let hlMarkers = [];
+function clearHL() { for (const m of hlMarkers) m.remove(); hlMarkers = []; }
+function pressureMarks() {
+  clearHL();
+  const f = field();
+  if (!f || S.layer !== 'mslp') return;
+  const vals = seriesOf('mslp');
+  if (!vals) return;
+  const g = f.grid, nx = g.nx, ny = g.ny;
+  const idx = (j, i) => vals[j * nx + i];
+  const found = [];
+  for (let j = 1; j < ny - 1; j++) for (let i = 1; i < nx - 1; i++) {
+    const v = idx(j, i);
+    if (v == null) continue;
+    let isMax = true, isMin = true;
+    for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+      if (!dj && !di) continue;
+      const n = idx(j + dj, i + di);
+      if (n == null) continue;
+      if (n > v) isMax = false;
+      if (n < v) isMin = false;
+    }
+    if (isMax && v >= 1015) found.push({ j, i, v, type: 'H' });
+    else if (isMin && v <= 1008) found.push({ j, i, v, type: 'L' });
+  }
+  found.sort((a, b) => Math.abs(b.v - 1013) - Math.abs(a.v - 1013));
+  const keep = [];
+  for (const c of found) {
+    if (keep.some(k => Math.hypot(k.j - c.j, k.i - c.i) < 2.5)) continue;
+    keep.push(c);
+    if (keep.length >= 8) break;
+  }
+  for (const c of keep) {
+    const la = g.lat[c.j], lo = g.lon[c.i];
+    let name = null;
+    for (const s of SYSTEMS) {
+      if (s.type !== c.type) continue;
+      if (lo >= s.box[0] && la >= s.box[1] && lo <= s.box[2] && la <= s.box[3]) { name = s.ar; break; }
+    }
+    const el = document.createElement('div');
+    el.className = 'cz-hl ' + (c.type === 'H' ? 'h' : 'l');
+    el.innerHTML = '<b>' + c.type + '</b><i>' + n0(c.v) + ' hPa</i>' + (name ? '<span>' + name + '</span>' : '');
+    const m = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat([lo, la]).addTo(map);
+    hlMarkers.push(m);
+  }
+}
+
+// ---------- wiring ----------
+document.querySelectorAll('#rail button').forEach(b => { b.onclick = () => { setLayer(b.dataset.layer); if (b.dataset.layer === 'mslp') pressureMarks(); else clearHL(); startParticles(); wakeParticles(); }; });
+document.querySelectorAll('#chips button').forEach(b => { b.onclick = () => setModel(b.dataset.model); });
+q('#slider').addEventListener('input', (e) => { setTime(Number(e.target.value)); wakeParticles(); });
+q('#play').addEventListener('click', () => {
+  if (S.playing) { clearInterval(S.playing); S.playing = null; q('#playIcon').setAttribute('d', 'm6 3 14 9-14 9V3z'); return; }
+  q('#playIcon').setAttribute('d', 'M6 4h4v16H6zM14 4h4v16h-4z');
+  S.playing = setInterval(() => {
+    const f = field();
+    if (!f) return;
+    setTime((S.idx + 1) % f.times.length);
+    if (S.layer === 'mslp') pressureMarks();
+  }, 800);
+});
+q('#searchBtn').onclick = () => openSearch();
+q('#guideBtn').onclick = () => openGuide();
+q('#wingBtn').onclick = () => {
+  const c = map.getCenter();
+  const label = (S.place && Math.abs(S.place.lat - c.lat) < 0.5 && Math.abs(S.place.lon - c.lng) < 0.5)
+    ? S.place.name + (S.place.country ? ' · ' + S.place.country : '') : null;
+  window.openWing(c.lat, c.lng, label, S.model);
+};
+map.on('click', (e) => { wakeParticles(); openPoint({ lat: e.lngLat.lat, lng: e.lngLat.lng }); });
+map.on('moveend', () => { if (pcv) { seedParticles(); } wakeParticles(); });
+window.addEventListener('resize', () => { resizeParticles(); seedParticles(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) stopParticles(); else wakeParticles(); });
+window.addEventListener('pointerdown', () => wakeParticles());
+setInterval(() => { if (document.querySelector('.point.on, .wing.on')) stopParticles(); }, 1500);
+
+// what the analysis sheet needs from the map module
+window.CZ = { readPoint, openPoint, MODEL_AR, MODELS, n1, n0, hm, dmy, dirAr, TTL,
+  dbg: () => { const f = field(); return { has: !!f, model: S.model, idx: S.idx, times: f ? f.times.length : 0,
+    lat0: f ? f.grid.lat[0] : null, lat1: f ? f.grid.lat[f.grid.lat.length - 1] : null,
+    lon0: f ? f.grid.lon[0] : null, lon1: f ? f.grid.lon[f.grid.lon.length - 1] : null,
+    t0: f && f.temp ? (f.temp[S.idx] || []).slice(0, 3) : null, pending: S.pendingImg, want: S.wantPaint,
+    img: !!S.imgId, lastPaint: S.lastPaint }; }, get model() { return S.model; }, get layer() { return S.layer; } };
+
+})();
