@@ -589,6 +589,45 @@ const field = () => {
   return S.fields[S.model] || null;
 };
 function seriesOf(name) { const f = field(); if (!f || !f[name]) return null; return f[name][Math.min(S.idx, f[name].length - 1)] || null; }
+
+// The marine field must end at the real coastline, not at the edges of a grid cell:
+// the country polygons the app already carries are rasterised once per raster box and
+// used to punch the land out of the field.
+let LAND_MASK = null;
+function landMask(iw, ih, x0, x1, yN, yS) {
+  const key = iw + '|' + ih + '|' + x0.toFixed(3) + '|' + x1.toFixed(3) + '|' + yN.toFixed(4) + '|' + yS.toFixed(4);
+  if (LAND_MASK && LAND_MASK.key === key) return LAND_MASK.cv;
+  const cv = document.createElement('canvas');
+  cv.width = iw; cv.height = ih;
+  const c2 = cv.getContext('2d');
+  c2.fillStyle = '#000';
+  c2.strokeStyle = '#000';
+  c2.lineWidth = 3;
+  c2.lineJoin = 'round';
+  const feats = (window.CZ_WORLD && window.CZ_WORLD.countries && window.CZ_WORLD.countries.features) || [];
+  const X = lo => (lo - x0) / (x1 - x0) * iw;
+  const Y = la => (merc(la) - yN) / (yS - yN) * ih;
+  for (const f of feats) {
+    const g = f && f.geometry;
+    if (!g) continue;
+    const polys = g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [];
+    for (const poly of polys) {
+      c2.beginPath();
+      for (const ring of poly) {
+        for (let i = 0; i < ring.length; i++) {
+          const px = X(ring[i][0]), py = Y(ring[i][1]);
+          if (i === 0) c2.moveTo(px, py); else c2.lineTo(px, py);
+        }
+        c2.closePath();
+      }
+      c2.fill();
+      c2.stroke();
+    }
+  }
+  LAND_MASK = { key, cv };
+  return cv;
+}
+
 function sampler(values, lenient) {
   const f = field();
   if (!f || !values) return () => null;
@@ -703,6 +742,17 @@ function paintInner() {
   let tp = pt('pixels', tStart);
   if (meta.iso) drawIso(ctx, iw, ih, rows, x0, x1, S.layer === 'uaanom' ? sampler(seriesOf('ua')) : sample, S.layer === 'uaanom' ? 60 : meta.iso);
   if (meta.dir) drawArrows(ctx, iw, ih, yN, yS, x0, x1, sample, sampler(seriesOf(meta.dir), marine));
+  if (marine) {
+    // punch the land out of the finished raster so the field ends on the coastline
+    try {
+      const mask = landMask(iw, ih, x0, x1, yN, yS);
+      ctx.save();
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.drawImage(mask, 0, 0);
+      ctx.restore();
+    } catch (e) { /* no geometry: leave the field as it is */ }
+  }
+
   if (S.layer === 'mslp') pickHL();
   tp = pt('draw', tp);
   if (S.imgId && !map.getSource(S.imgId)) { S.imgId = null; S.pendingImg = false; }
@@ -858,7 +908,7 @@ async function load(force, key) {
   // the marine API rejects the polar south (a -84 grid returns 400), so the marine raster
   // covers the oceans it actually serves instead of failing the whole layer
   if (S.layer === 'marine') bb = [bb[0], Math.max(bb[1], -70), bb[2], Math.min(bb[3], 80)];
-  GRID_MULT = S.layer === 'marine' ? 2 : 1;
+  GRID_MULT = S.layer === 'marine' ? 1.5 : 1;
   const have = (S.fields[key] && S.fields[key].have) || [];
   const missing = (LAYER_VARS[S.layer] || Object.keys(VARS)).some(v => have.indexOf(v) < 0);
   if (!force && S.fields[key] && covers(key, bb) && !missing) { if (key === S.model) { paint(); readout(); } return; }
