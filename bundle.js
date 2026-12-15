@@ -1103,7 +1103,7 @@ function resizeParticles() {
 }
 function seedParticles() {
   const w = map.getContainer().clientWidth, h = map.getContainer().clientHeight;
-  const n = Math.round(Math.min(1200, Math.max(420, (w * h) / 460)));
+  const n = Math.round(Math.min(1500, Math.max(600, (w * h) / 380)));
   parts = new Array(n);
   for (let i = 0; i < n; i++) parts[i] = { x: Math.random() * w, y: Math.random() * h, age: Math.random() * 90, life: 60 + Math.random() * 90 };
   const b = map.getBounds();
