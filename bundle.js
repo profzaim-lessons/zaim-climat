@@ -715,7 +715,7 @@ function drawArrows(ctx, iw, ih, yN, yS, x0, x1, speed, dir) {
   const f = field();
   const g = f.grid;
   const pxPerDeg = iw / (x1 - x0);
-  const stepPx = Math.max(46, 1300 / g.nx);
+  const stepPx = Math.max(52, 900 / g.nx);
   const gstep = Math.max(1, Math.round(stepPx / pxPerDeg / ((g.lon[1] - g.lon[0]) || 1)));
   ctx.lineCap = 'round';
   for (let j = 0; j < g.ny; j += gstep) for (let i = 0; i < g.nx; i += gstep) {
@@ -1121,9 +1121,9 @@ function particleFrame(ts) {
   const dt = Math.min(0.05, (ts - pPrev) / 1000 || 0.016);
   pPrev = ts;
   const { w, h, wLon, eLon, yN, yS } = pMap;
-  const K = 2600;   // visual exaggeration: particles show the flow, they are not a trajectory model
+  const K = 28000;  // visual exaggeration: particles show the flow, they are not a trajectory model
   pctx.globalCompositeOperation = 'destination-in';
-  pctx.fillStyle = 'rgba(0,0,0,0.86)';
+  pctx.fillStyle = 'rgba(0,0,0,0.92)';
   pctx.fillRect(0, 0, w, h);
   pctx.globalCompositeOperation = 'source-over';
   pctx.lineWidth = 1.35;
@@ -1146,9 +1146,13 @@ function particleFrame(ts) {
     const ny = p.y - ((merc(la + dLat) - merc(la)) / (yS - yN)) * h;
     pctx.moveTo(p.x, p.y);
     pctx.lineTo(nx, ny);
+    PERF.segSum = (PERF.segSum || 0) + Math.abs(nx - p.x) + Math.abs(ny - p.y);
+    PERF.segN = (PERF.segN || 0) + 1;
     p.x = nx; p.y = ny;
   }
   pctx.stroke();
+  PERF.frames = (PERF.frames || 0) + 1;
+  PERF.parts = parts.length;
   pIdle++;
   if (pIdle < 60 * 12) pRAF = requestAnimationFrame(particleFrame);
 }
