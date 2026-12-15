@@ -777,6 +777,7 @@ function readout() {
 
 // ---------- loading ----------
 function apply(res, key) {
+  S.raster = null;   // new numbers for the same box must repaint, not be skipped as 'already covered'
   S.fields[key] = res.data;
   S.box[key] = res.bbox;
   S.src[key] = 'live';
