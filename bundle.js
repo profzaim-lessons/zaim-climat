@@ -213,6 +213,8 @@ const LAYERS = {
            ar: 'انحراف 500 هكتوباسكال عن معدل \u20661991-2020\u2069', read: 'الأزرق تحت المعدل والأحمر فوق المعدل. الخطوط هي الارتفاع المطلق كل 60 متر.', ref: '' },
   cloud: { field: 'cloud',  dir: null,     unit: '%',     scale: 1,   alpha: 0.80, iso: null, floor: 8,    dec: 0,
            ar: 'تغطية السماء بالسحاب', read: 'نسبة السماء المغطاة. الرمادي الغامق سماء مسدودة، والفاتح سماء صافية.' },
+  marine:{ field: 'wave',   dir: 'curdir', unit: 'م',     scale: 1,   alpha: 0.70, iso: null, floor: 0.05, dec: 1,
+           ar: 'علو الأمواج وقوة التيارات البحرية', read: 'اللون هو علو الموج بالأمتار. الأسهم هي اتجاه التيار البحري وسرعته. الأفق البحري 8 أيام، أقصر من أفق الجو، والمناطق القطبية الجنوبية بلا معطيات. تيارات Open-Meteo محسوبة على شبكة 0.08° ودقتها قرب السواحل محدودة، وماشي صالحة للملاحة.' },
 };
 const RAMPS = {
   temp: [[-30, 120, 60, 200], [-15, 90, 90, 215], [-5, 70, 130, 235], [3, 60, 175, 240], [11, 80, 210, 220], [17, 130, 225, 160], [23, 250, 232, 110], [29, 252, 178, 70], [36, 240, 105, 75], [44, 200, 45, 95]],
@@ -223,6 +225,7 @@ const RAMPS = {
   ua: [[4800, 40, 60, 120], [5100, 55, 105, 175], [5300, 80, 160, 200], [5450, 150, 205, 190], [5560, 225, 220, 140], [5650, 245, 175, 90], [5750, 225, 105, 80], [5850, 175, 60, 105], [6000, 120, 45, 145]],
   uaanom: [[-200, 40, 45, 140], [-120, 65, 105, 195], [-60, 120, 165, 225], [-20, 190, 215, 240], [0, 245, 245, 245], [20, 250, 215, 190], [60, 235, 160, 130], [120, 205, 95, 80], [200, 150, 35, 55]],
   mslp: [[975, 130, 85, 205], [995, 65, 140, 225], [1010, 60, 185, 175], [1018, 235, 215, 105], [1026, 245, 160, 85], [1036, 195, 75, 105]],
+  marine: [[0.05, 225, 240, 248], [0.5, 150, 210, 240], [1, 85, 170, 235], [2, 65, 135, 220], [3, 90, 110, 205], [4.5, 130, 85, 190], [6, 175, 70, 160], [8, 210, 60, 120]],
 };
 const S = { layer: 'temp', model: 'ecmwf', idx: 0, fields: {}, src: {}, box: {}, times: [], grid: null, bbox: null,
   touched: false, loading: null, pending: false, imgId: null, playing: null, ready: false, place: null, point: null };
@@ -457,13 +460,15 @@ function gridSize(bb) {
   return [9, 7];
 }
 const VARS = { wind_speed_10m: 'wspeed', wind_direction_10m: 'wdir', wind_gusts_10m: 'wgust',
-  precipitation: 'precip', temperature_2m: 'temp', pressure_msl: 'mslp', cloud_cover: 'cloud' };
+  precipitation: 'precip', temperature_2m: 'temp', pressure_msl: 'mslp', cloud_cover: 'cloud',
+  wave_height: 'wave', wave_period: 'wper', ocean_current_velocity: 'cur', ocean_current_direction: 'curdir' };
 // one layer needs one or two variables: fetching the other five costs 5x the quota
 // and 5x the payload for numbers nobody is looking at
 const LAYER_VARS = {
   temp: ['temperature_2m'], rain: ['precipitation'],
   wind: ['wind_speed_10m', 'wind_direction_10m'], gust: ['wind_gusts_10m'],
   mslp: ['pressure_msl'], cloud: ['cloud_cover'],
+  marine: ['wave_height', 'wave_period', 'ocean_current_velocity', 'ocean_current_direction'],
 };
 const TTL = 30 * 60 * 1000;
 const BATCH = 40;
@@ -501,7 +506,8 @@ const covers = (key, bb) => {
   return inside && okSpan;
 };
 
-async function fetchField(bb, key, need) {
+async function fetchField(bb, key, need, layer) {
+  const marine = layer === 'marine';
   const { grid, pts } = gridFor(bb);
   const vars = (need && need.length ? need : Object.keys(VARS));
   const hourly = vars.join(',');
@@ -510,9 +516,13 @@ async function fetchField(bb, key, need) {
   let waits = 0;
   for (let k = 0; k < pts.length; k += BATCH) {
     const ch = pts.slice(k, k + BATCH);
-    const url = 'https://api.open-meteo.com/v1/forecast?latitude=' + ch.map(p => p[0]).join(',')
-      + '&longitude=' + ch.map(p => p[1]).join(',') + '&hourly=' + hourly + '&models=' + up
-      + '&wind_speed_unit=ms&forecast_days=15&timezone=UTC';
+    const url = marine
+      ? 'https://marine-api.open-meteo.com/v1/marine?latitude=' + ch.map(p => p[0]).join(',')
+        + '&longitude=' + ch.map(p => p[1]).join(',') + '&hourly=' + hourly
+        + '&forecast_days=8&timezone=UTC'
+      : 'https://api.open-meteo.com/v1/forecast?latitude=' + ch.map(p => p[0]).join(',')
+        + '&longitude=' + ch.map(p => p[1]).join(',') + '&hourly=' + hourly + '&models=' + up
+        + '&wind_speed_unit=ms&forecast_days=15&timezone=UTC';
     let r = await fetchT(url, { cache: 'no-store' }, 14000);
     if (r.status === 429 && waits < 1) {
       waits++;
@@ -829,7 +839,10 @@ function apply(res, key) {
 async function load(force, key) {
   key = key || S.model;
   if (S.loading) { S.pending = key; return S.loading; }
-  const bb = viewBox();
+  let bb = viewBox();
+  // the marine API rejects the polar south (a -84 grid returns 400), so the marine raster
+  // covers the oceans it actually serves instead of failing the whole layer
+  if (S.layer === 'marine') bb = [bb[0], Math.max(bb[1], -70), bb[2], Math.min(bb[3], 80)];
   const have = (S.fields[key] && S.fields[key].have) || [];
   const missing = (LAYER_VARS[S.layer] || Object.keys(VARS)).some(v => have.indexOf(v) < 0);
   if (!force && S.fields[key] && covers(key, bb) && !missing) { if (key === S.model) { paint(); readout(); } return; }
@@ -839,7 +852,7 @@ async function load(force, key) {
     const hit = await cGet(ck);
     if (hit && Date.now() - hit.at < TTL && !force) { apply(hit, key); return; }
     try {
-      const res = await fetchField(bb, key, need);
+      const res = await fetchField(bb, key, need, S.layer);
       res.at = Date.now();
       await cPut(ck, res);
       apply(res, key);
@@ -1352,6 +1365,73 @@ q('#play').addEventListener('click', () => {
 });
 q('#searchBtn').onclick = () => openSearch();
 q('#guideBtn').onclick = () => openGuide();
+// «العواصف»: NOAA NHC has no CORS, so a scheduled job writes data/storms.json into the app's
+// own origin. The snapshot time is always printed, and an old snapshot says it is old.
+(function () {
+  const tb = document.querySelector('.tools');
+  if (!tb || document.querySelector('#stormBtn')) return;
+  const b = document.createElement('button');
+  b.id = 'stormBtn'; b.textContent = 'العواصف';
+  tb.appendChild(b);
+  let on = false, marks = [];
+  const sheet = () => {
+    let d = document.querySelector('#storm');
+    if (!d) { d = document.createElement('div'); d.id = 'storm'; d.className = 'point'; d.setAttribute('aria-hidden', 'true'); document.body.appendChild(d); }
+    return d;
+  };
+  const clear = () => { marks.forEach(m => { try { m.remove(); } catch (e) {} }); marks = []; };
+  b.onclick = async () => {
+    const sh = sheet();
+    if (on) { on = false; clear(); sh.classList.remove('on'); return; }
+    on = true;
+    sh.classList.add('on'); sh.setAttribute('aria-hidden', 'false');
+    sh.innerHTML = '<div class="pt-h"><b>العواصف النشطة</b><span class="pt-c">NOAA NHC</span><button class="pt-x">×</button></div>'
+      + '<div class="pt-load">كنقراو اللقطة…</div>';
+    sh.querySelector('.pt-x').onclick = () => { on = false; clear(); sh.classList.remove('on'); };
+    let d = null;
+    try {
+      const r = await fetchT('data/storms.json', { cache: 'no-store' }, 12000);
+      if (!r.ok) throw new Error('ملف اللقطة ' + r.status);
+      d = await r.json();
+    } catch (e) {
+      sh.innerHTML = '<div class="pt-h"><b>العواصف النشطة</b><span class="pt-c">NOAA NHC</span><button class="pt-x">×</button></div>'
+        + '<div class="pt-load">تعذر قراءة اللقطة: ' + e.message + '</div>';
+      sh.querySelector('.pt-x').onclick = () => { on = false; sh.classList.remove('on'); };
+      return;
+    }
+    const when = d && d.fetched_at ? new Date(d.fetched_at) : null;
+    const ageH = when ? (Date.now() - when.getTime()) / 3600000 : null;
+    const list = (d && d.storms) || [];
+    let html = '<div class="pt-h"><b>العواصف النشطة</b><span class="pt-c">NOAA NHC</span><button class="pt-x">×</button></div>';
+    html += '<div class="pt-when">لقطة من NHC: ' + (when ? dmy(when.toISOString().slice(0, 10)) + ' ' + hm(when.toISOString()) + ' UTC' : 'بلا تاريخ')
+      + (ageH == null ? '' : ' · منذ ' + (ageH < 1 ? Math.round(ageH * 60) + ' دقيقة' : n0(ageH) + ' ساعة')) + '</div>';
+    if (ageH != null && ageH > 3) html += '<div class="storm-warn">هاد اللقطة عمرها أكثر من 3 سوايع. المواقع والقياسات اللي تحت هي ديال وقت اللقطة، ماشي دابا.</div>';
+    if (!list.length) {
+      html += '<div class="pt-load">ما كاينش عاصفة مسمّاة نشطة فهاد اللقطة. اللقطة كتبقى كتتجدد وحدها، وملي تكون عاصفة غادي تبان هنا وفوق الخريطة فموقعها.</div>';
+    } else {
+      html += '<table class="ua-t"><thead><tr><th>العاصفة</th><th>النوع</th><th>الريح</th><th>الموقع</th></tr></thead><tbody>';
+      for (const st of list) {
+        html += '<tr><td>' + (st.name || '—') + '</td><td dir="ltr">' + (st.class || '—') + '</td>'
+          + '<td dir="ltr">' + (st.intensity == null ? '—' : st.intensity + ' kt') + '</td>'
+          + '<td dir="ltr">' + (st.lat == null ? '—' : Math.abs(st.lat).toFixed(1) + '°' + (st.lat >= 0 ? 'N' : 'S') + ' ' + Math.abs(st.lon).toFixed(1) + '°' + (st.lon >= 0 ? 'E' : 'W')) + '</td></tr>';
+      }
+      html += '</tbody></table>';
+      html += '<div class="pt-when">المصدر: NOAA NHC CurrentStorms.json · اللقطة كتتجدد بمهمة مجدولة، والتاريخ فوق هو اللي كيحكم.</div>';
+    }
+    sh.innerHTML = html;
+    sh.querySelector('.pt-x').onclick = () => { on = false; clear(); sh.classList.remove('on'); };
+    // the marker itself: the name at the storm's real position
+    if (window.maplibregl && list.length) {
+      for (const st of list) {
+        if (st.lat == null || st.lon == null) continue;
+        const el = document.createElement('div');
+        el.className = 'storm';
+        el.innerHTML = '<b>' + (st.name || '') + '</b><i>' + (st.class || '') + (st.intensity == null ? '' : ' · ' + st.intensity + ' kt') + '</i>';
+        try { marks.push(new maplibregl.Marker({ element: el, anchor: 'bottom' }).setLngLat([st.lon, st.lat]).addTo(map)); } catch (e) {}
+      }
+    }
+  };
+})();
 // «دراسة الأفق»: the medium-range reading, built from the same point the map is centred on
 (function () {
   const tb = document.querySelector('.tools');
@@ -1850,14 +1930,20 @@ window.CZ_UA = () => JSON.stringify({ level: UA.level, mode: UA.mode, has: !!UA.
     let spreadLine = '', agreeLine = '', confLine = '', scenLine = '';
     if (det && det.hourly && det.hourly.time) {
       const t = det.hourly.time, pick = d => Math.min(t.length - 1, d * 24);
-      const cols = UP.map(up => det.hourly['temperature_2m_' + up] || null).filter(Boolean);
+      // only the models that actually carry the far end of the horizon: a spread computed
+      // from two models is not a spread
+      const all = UP.map(up => det.hourly['temperature_2m_' + up] || null).filter(Boolean);
+      const far = Math.min(t.length - 1, 15 * 24);
+      const cols = all.filter(c => c[far] != null && isFinite(c[far]));
+      const dropped = all.length - cols.length;
       const dayT = d => cols.map(c => c[pick(d)]).filter(v => v != null && isFinite(v));
       const rows = [1, 3, 5, 8, 10, 12, 15].map(d => { const a = dayT(d); return { d, med: med(a), lo: a.length ? Math.min.apply(null, a) : null, hi: a.length ? Math.max.apply(null, a) : null, n: a.length }; }).filter(r => r.med != null);
       if (rows.length) {
         const first = rows[0], last = rows[rows.length - 1];
         const sp = r => (r.hi != null && r.lo != null) ? r.hi - r.lo : null;
         const grow = sp(last) != null && sp(first) != null ? sp(last) - sp(first) : null;
-        spreadLine = 'المتوسط بين النماذج عند هاد النقطة كيوصل ' + n1(last.med) + '°م فاليوم ' + last.d
+        spreadLine = (dropped > 0 ? 'النماذج اللي كتوصل لليوم 15: ' + cols.length + ' من ' + all.length + ' (الباقي كيسالي قبل). ' : '')
+          + 'المتوسط بين النماذج عند هاد النقطة كيوصل ' + n1(last.med) + '°م فاليوم ' + last.d
           + '، والتشتت بينهم ' + n1(sp(last)) + '°م (' + n0(last.lo) + ' حتى ' + n0(last.hi) + '°م)'
           + (grow == null ? '.' : grow > 1 ? '، وهو أكبر بـ' + n1(grow) + '°م من اليوم ' + first.d + ' — يعني الثقة كتنقص مع الأفق.'
             : grow < -1 ? '، وهو أصغر بـ' + n1(-grow) + '°م من اليوم ' + first.d + ' — النماذج كتقارب.'
