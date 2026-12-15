@@ -207,6 +207,10 @@ const LAYERS = {
            ar: 'الهبات (أقوى ريح قصيرة)', read: 'أقوى هبّة في الساعة نفسها. دائماً أعلى من متوسط الريح.' },
   mslp:  { field: 'mslp',   dir: null,     unit: 'هكتوباسكال', scale: 1,   alpha: 0.62, iso: 4,    floor: null, dec: 0,
            ar: 'الضغط عند سطح البحر', read: 'الخطوط كل 4 هكتوباسكال. الأزرق منخفض ويجذب الجبهات، والأحمر مرتفع يصدّها.' },
+  ua:    { field: 'ua',     dir: null,     unit: 'م',     scale: 1,   alpha: 0.62, iso: 60,   floor: null, dec: 0,
+           ar: 'ارتفاع 500 هكتوباسكال', read: 'خطوط الارتفاع كل 60 متر. الأزرق منخفض (أخدود) والأحمر مرتفع (سلسلة).' },
+  uaanom:{ field: 'anom',   dir: null,     unit: 'م',     scale: 1,   alpha: 0.66, iso: 60,   floor: null, dec: 0,
+           ar: 'انحراف 500 هكتوباسكال عن معدل 1991-2020', read: 'الأزرق تحت المعدل والأحمر فوق المعدل. الخطوط هي الارتفاع المطلق كل 60 متر.', ref: '' },
   cloud: { field: 'cloud',  dir: null,     unit: '%',     scale: 1,   alpha: 0.80, iso: null, floor: 8,    dec: 0,
            ar: 'تغطية السماء بالسحاب', read: 'نسبة السماء المغطاة. الرمادي الغامق سماء مسدودة، والفاتح سماء صافية.' },
 };
@@ -216,6 +220,8 @@ const RAMPS = {
   gust: [[0, 140, 165, 190], [10, 80, 145, 225], [25, 60, 180, 225], [40, 90, 220, 165], [60, 245, 220, 90], [80, 250, 160, 65], [100, 215, 70, 95]],
   rain: [[0.1, 150, 205, 240], [1, 90, 175, 240], [3, 65, 135, 235], [8, 75, 215, 185], [15, 240, 225, 90], [25, 248, 160, 65], [40, 225, 65, 80], [60, 155, 50, 175]],
   cloud: [[8, 236, 241, 246], [35, 205, 216, 228], [65, 158, 174, 192], [100, 92, 108, 126]],
+  ua: [[4800, 40, 60, 120], [5100, 55, 105, 175], [5300, 80, 160, 200], [5450, 150, 205, 190], [5560, 225, 220, 140], [5650, 245, 175, 90], [5750, 225, 105, 80], [5850, 175, 60, 105], [6000, 120, 45, 145]],
+  uaanom: [[-200, 40, 45, 140], [-120, 65, 105, 195], [-60, 120, 165, 225], [-20, 190, 215, 240], [0, 245, 245, 245], [20, 250, 215, 190], [60, 235, 160, 130], [120, 205, 95, 80], [200, 150, 35, 55]],
   mslp: [[975, 130, 85, 205], [995, 65, 140, 225], [1010, 60, 185, 175], [1018, 235, 215, 105], [1026, 245, 160, 85], [1036, 195, 75, 105]],
 };
 const S = { layer: 'temp', model: 'ecmwf', idx: 0, fields: {}, src: {}, box: {}, times: [], grid: null, bbox: null,
@@ -409,26 +415,27 @@ function drawLabels() {
 }
 function drawValues() {
   if (!lctx) return;
-  if (S.layer !== 'temp' && S.layer !== 'mslp') return;
+  if (S.layer !== 'temp' && S.layer !== 'mslp' && S.layer !== 'ua' && S.layer !== 'uaanom') return;
   const f = field();
   if (!f || !S.ready) return;
   const g = f.grid;
-  const sample = sampler(seriesOf(S.layer === 'temp' ? 'temp' : 'mslp'));
+  const sample = sampler(seriesOf(LAYERS[S.layer].field));
   if (!sample) return;
   const box = map.getContainer().getBoundingClientRect();
   const w = box.width, h = box.height, guard = railGuard();
   const z = map.getZoom();
   const step = z < 2 ? 3 : z < 3.2 ? 2 : 1;
   const dec = S.layer === 'temp' ? 1 : 0, unit = S.layer === 'temp' ? '°' : '';
+  const stepUA = (S.layer === 'ua' || S.layer === 'uaanom') ? (z < 3 ? 2 : 1) : step;
   lctx.font = '700 12px Tajawal, system-ui, sans-serif';
   lctx.textAlign = 'center'; lctx.textBaseline = 'middle';
-  for (let j = 0; j < g.ny; j += step) for (let i = 0; i < g.nx; i += step) {
+  for (let j = 0; j < g.ny; j += stepUA) for (let i = 0; i < g.nx; i += stepUA) {
     const la = g.lat[j], lo = g.lon[i];
     const v = sample(la, lo);
     if (v == null) continue;
     const pt = map.project([lo, la]);
     if (pt.x < 26 || pt.y < 26 || pt.x > w - guard - 26 || pt.y > h - 112) continue;
-    const txt = (dec ? n1(v) : n0(v)) + unit;
+    const txt = (S.layer === 'uaanom' ? (v > 0 ? '+' : '') : '') + (dec ? n1(v) : n0(v)) + unit;
     const tw = Math.ceil(lctx.measureText(txt).width) + 6;
     const cand = { x: pt.x - tw / 2, y: pt.y - 8, w: tw, h: 16 };
     if (hits(cand)) continue;
@@ -548,7 +555,10 @@ async function fetchT(url, opts, ms) {
   } finally { clearTimeout(timer); }
 }
 
-const field = () => S.fields[S.model] || null;
+const field = () => {
+  if (S.layer === 'ua' || S.layer === 'uaanom') return (typeof UA !== 'undefined' && UA.field) ? UA.field : null;
+  return S.fields[S.model] || null;
+};
 function seriesOf(name) { const f = field(); if (!f || !f[name]) return null; return f[name][Math.min(S.idx, f[name].length - 1)] || null; }
 function sampler(values) {
   const f = field();
@@ -649,7 +659,7 @@ function paintInner() {
   S.pxCount = nz;
   ctx.putImageData(img, 0, 0);
   let tp = pt('pixels', tStart);
-  if (meta.iso) drawIso(ctx, iw, ih, rows, x0, x1, sample, meta.iso);
+  if (meta.iso) drawIso(ctx, iw, ih, rows, x0, x1, S.layer === 'uaanom' ? sampler(seriesOf('ua')) : sample, S.layer === 'uaanom' ? 60 : meta.iso);
   if (meta.dir) drawArrows(ctx, iw, ih, yN, yS, x0, x1, sample, sampler(seriesOf(meta.dir)));
   if (S.layer === 'mslp') pickHL();
   tp = pt('draw', tp);
@@ -669,6 +679,7 @@ function paintInner() {
   map.getSource(S.imgId).updateImage({ url: px2, coordinates: coords });
   pt('upload', tp);
   PERF.paints++;
+  placeLabels();
 }
 const BLANK_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 // hand MapLibre the pixels instead of a PNG: encoding the raster costs ~10x more
@@ -753,7 +764,8 @@ function legend() {
     '<div class="lg-top"><b>' + meta.ar + '</b><span dir="ltr">' + meta.unit + '</span></div>'
     + '<div class="lg-bar" style="background:linear-gradient(90deg,' + css + ')"></div>'
     + '<div class="lg-ticks" dir="ltr"><span>' + fmt(lo) + '</span><span>' + fmt(mid) + '</span><span>' + fmt(hi) + '</span></div>'
-    + '<div class="lg-read">' + meta.read + '</div>';
+    + '<div class="lg-read">' + meta.read + '</div>'
+    + (meta.ref ? '<div class="lg-src">' + meta.ref + '</div>' : '');
 }
 function readout() {
   const f = field(), meta = LAYERS[S.layer];
@@ -839,6 +851,7 @@ async function setLayer(name) {
     b.setAttribute('aria-pressed', String(on));
   });
   legend(); paint(); readout();
+  if ((name === 'ua' || name === 'uaanom') && typeof ensureUA === 'function' && !UA.field) ensureUA();
 }
 function setModel(key) {
   S.model = key;
@@ -858,7 +871,8 @@ function setModel(key) {
     q('#note').textContent = 'كنجيبو ' + MODEL_AR[key] + '…';
     paint(); readout();
   }
-  if (!covers(key, viewBox())) load(false, key);
+  if (S.layer === 'ua' || S.layer === 'uaanom') ensureUA(true);
+  else if (!covers(key, viewBox())) load(false, key);
 }
 function setTime(i) {
   const f = field();
@@ -1322,5 +1336,324 @@ window.CZ = { readPoint, openPoint, MODEL_AR, MODELS, n1, n0, hm, dmy, dirAr, TT
     lon0: f ? f.grid.lon[0] : null, lon1: f ? f.grid.lon[f.grid.lon.length - 1] : null,
     t0: f && f.temp ? (f.temp[S.idx] || []).slice(0, 3) : null, pending: S.pendingImg, want: S.wantPaint,
     img: !!S.imgId, lastPaint: S.lastPaint, px: S.pxCount, retry: !!S.retry }; }, get model() { return S.model; }, get layer() { return S.layer; } };
+
+// ============================================================
+// 1.9 — upper air: pressure levels per model, real 1991-2020 climatology
+// ============================================================
+
+// verified against the live API (each model, 15 levels requested, non-null kept)
+const UA_LEVELS = {
+  ecmwf: [1000, 925, 850, 700, 600, 500, 400, 300, 250, 200, 150, 100, 50],
+  gfs: [1000, 925, 850, 700, 600, 500, 400, 300, 250, 200, 150, 100, 70, 50, 30],
+  icon: [1000, 925, 850, 700, 600, 500, 400, 300, 250, 200, 150, 100, 70, 50, 30],
+  gem: [1000, 925, 850, 700, 600, 500, 400, 300, 250, 200, 150, 100, 50, 30],
+  meteofrance: [1000, 925, 850, 700, 600, 500, 400, 300, 250, 200, 150, 100, 70, 50, 30],
+  ukmo: [1000, 925, 850, 700, 600, 500, 400, 300, 250, 200, 150, 100, 70, 50, 30],
+  jma: [1000, 925, 850, 700, 600, 500, 400, 300, 250, 200, 150, 100],
+  cma: [1000, 925, 850, 700, 600, 500, 400, 300, 250, 200, 150, 100, 70, 50, 30],
+};
+const UA = { level: 500, mode: 'abs', field: null, clim: null, loading: null, cmp: null, key: null };
+
+function uaLevels(key) { return UA_LEVELS[key] || [500]; }
+function uaHas(level, key) { return uaLevels(key).indexOf(level) >= 0; }
+
+// ---- the climatology asset: NCEP/NCAR Reanalysis 1, 500 hPa, 1991-2020, monthly ----
+async function loadClim() {
+  if (UA.clim) return UA.clim;
+  const r = await fetchT('data/hgt500-clim-1991-2020.json', {}, 15000);
+  if (!r.ok) throw new Error('ملف المعدل ' + r.status);
+  const j = await r.json();
+  const n = j.nlat * j.nlon;
+  j.grid = j.months.map(b64 => {
+    const bin = atob(b64);
+    const a = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const hi = bin.charCodeAt(2 * i), lo = bin.charCodeAt(2 * i + 1);
+      let v = (hi << 8) | lo;   // the asset stores int16 big-endian
+      if (v > 32767) v -= 65536;
+      a[i] = v + j.base;
+    }
+    return a;
+  });
+  UA.clim = j;
+  LAYERS.uaanom.ref = 'المرجع: ' + j.source + ' · معدل ' + j.period + ' · مستوى ' + j.level + ' هكتوباسكال';
+  return j;
+}
+
+function climAt(la, lo, month) {
+  const c = UA.clim;
+  if (!c) return null;
+  const y = (c.lat0 - la) / Math.abs(c.dlat);
+  let x = ((lo - c.lon0) % 360 + 360) % 360 / c.dlon;
+  const y0 = Math.max(0, Math.min(c.nlat - 2, Math.floor(y)));
+  const x0 = Math.floor(x) % c.nlon;
+  const x1 = (x0 + 1) % c.nlon;
+  const ty = Math.max(0, Math.min(1, y - y0)), tx = x - Math.floor(x);
+  const g = c.grid[month - 1];
+  const a = g[y0 * c.nlon + x0], b = g[y0 * c.nlon + x1];
+  const d = g[(y0 + 1) * c.nlon + x0], e = g[(y0 + 1) * c.nlon + x1];
+  if (a == null || b == null || d == null || e == null) return null;
+  return (a * (1 - tx) + b * tx) * (1 - ty) + (d * (1 - tx) + e * tx) * ty;
+}
+
+// ---- fetch one level for one or more models in a single request ----
+async function fetchUAMulti(level, keys, bb) {
+  const { grid, pts } = gridFor(bb);
+  const ups = keys.map(k => MODEL_UP[k]);
+  const vname = 'geopotential_height_' + level + 'hPa';
+  const recs = [];
+  for (let k = 0; k < pts.length; k += BATCH) {
+    const ch = pts.slice(k, k + BATCH);
+    const url = 'https://api.open-meteo.com/v1/forecast?latitude=' + ch.map(p => p[0]).join(',')
+      + '&longitude=' + ch.map(p => p[1]).join(',') + '&hourly=' + vname + '&models=' + ups.join(',')
+      + '&forecast_days=16&timezone=UTC';
+    let r = await fetchT(url, { cache: 'no-store' }, 16000);
+    if (r.status === 429) {
+      const reset = Number(r.headers.get('x-ratelimit-reset')) * 1000;
+      const wait = Math.min(20000, Math.max(3000, (reset || Date.now() + 8000) - Date.now() + 800));
+      await new Promise(res => setTimeout(res, wait));
+      r = await fetchT(url, { cache: 'no-store' }, 16000);
+    }
+    if (r.status === 429) {
+      const reset = Number(r.headers.get('x-ratelimit-reset')) * 1000;
+      throw new Error('تجاوزنا سقف Open-Meteo المجاني' + (reset ? ' حتى ' + hm(new Date(reset).toISOString()) + ' UTC' : ''));
+    }
+    if (!r.ok) throw new Error('Open-Meteo ' + r.status);
+    const j = await r.json();
+    const arr = Array.isArray(j) ? j : [j];
+    if (arr.length !== ch.length) throw new Error('عدد النقاط ما تطابقش');
+    for (const x of arr) { if (!x.hourly || !x.hourly.time) throw new Error('رد بلا معطيات'); recs.push(x); }
+    if (k + BATCH < pts.length) await new Promise(res => setTimeout(res, 220));
+  }
+  const times = recs[0].hourly.time.slice();
+  const out = {};
+  for (let mi = 0; mi < keys.length; mi++) {
+    const key = keys[mi], up = ups[mi];
+    const col = vname + '_' + up;
+    const ua = times.map((_, t) => recs.map(x => {
+      const raw = x.hourly[col] !== undefined ? x.hourly[col] : x.hourly[vname];
+      const v = raw ? raw[t] : null;
+      return typeof v === 'number' && Number.isFinite(v) ? v : null;
+    }));
+    out[key] = { model: key, modelAr: MODEL_AR[key], upstream: up, source: 'Open-Meteo', level,
+      updated: new Date().toISOString(), live: true, grid, times, ua, anom: null,
+      resolution: +((grid.lat[1] - grid.lat[0]) || 0.5).toFixed(2) };
+  }
+  return out;
+}
+async function fetchUA(level, key, bb) {
+  const m = await fetchUAMulti(level, [key], bb);
+  return m[key];
+}
+
+// anomalies are computed lazily for the hour being shown, against the month of that hour
+function uaAnomaly(f, idx) {
+  const t = f.times[Math.min(idx, f.times.length - 1)];
+  const month = Number(String(t).slice(5, 7)) || 1;
+  const base = f.ua[Math.min(idx, f.ua.length - 1)];
+  const g = f.grid;
+  return base.map((v, p) => {
+    if (v == null) return null;
+    const j = Math.floor(p / g.nx), i = p % g.nx;
+    const c = climAt(g.lat[j], g.lon[i], month);
+    return c == null ? null : v - c;
+  });
+}
+
+async function ensureUA(force) {
+  const key = S.model, level = UA.level;
+  const want = key + ':' + level + ':' + boxKey(viewBox());
+  if (!force && UA.field && UA.key === want) return UA.field;
+  if (UA.loading) return UA.loading;
+  UA.loading = (async () => {
+    try {
+      q('#note').textContent = 'كنجيبو ' + level + ' هكتوباسكال · ' + MODEL_AR[key] + '…';
+      await loadClim();
+      const f = await fetchUA(level, key, viewBox());
+      f.anom = f.times.map((_, i) => uaAnomaly(f, i));
+      UA.field = f;
+      UA.key = want;
+      LAYERS.ua.ar = 'ارتفاع ' + level + ' هكتوباسكال';
+      LAYERS.uaanom.ar = 'انحراف ' + level + ' هكتوباسكال عن معدل 1991-2020';
+      S.idx = idxForNow(f.times);
+      q('#slider').max = String(f.times.length - 1);
+      q('#slider').value = String(S.idx);
+      clearErr();
+      paint(); readout(); placeLabels();
+      return f;
+    } catch (e) {
+      showErr('تعذر تحميل الطبقات العلوية: ' + e.message, () => ensureUA(true));
+      return null;
+    } finally { UA.loading = null; }
+  })();
+  return UA.loading;
+}
+
+// ---- UI ----
+function uaSheet() {
+  const s = sheetOpen('#ua');
+  const key = S.model;
+  const levels = uaLevels(key);
+  const chips = levels.map(l => '<button data-ua-level="' + l + '"' + (l === UA.level ? ' class="on"' : '') + '>' + l + '</button>').join('');
+  s.innerHTML = head('الطبقات العلوية') +
+    '<div class="ua-row"><b>المستوى (هكتوباسكال)</b><div class="ua-chips" id="ua-levels">' + chips + '</div>'
+    + '<div class="ua-note">' + MODEL_AR[key] + ' كيرجع ' + levels.length + ' مستوى. المستويات اللي ما كيرجعهاش النموذج ما كتبانش.</div></div>'
+    + '<div class="ua-row"><b>العرض</b><div class="ua-chips" id="ua-mode">'
+    + '<button data-ua-mode="abs"' + (UA.mode === 'abs' ? ' class="on"' : '') + '>ارتفاع مطلق</button>'
+    + '<button data-ua-mode="anom"' + (UA.mode === 'anom' ? ' class="on"' : '') + '>انحراف 1991-2020</button></div></div>'
+    + '<div class="ua-row"><button class="ua-go" id="ua-compare">قارن النماذج فهاد المستوى</button></div>'
+    + '<div id="ua-cmp" class="ua-cmp"></div>'
+    + '<div class="pt-foot">الانحراف محسوب مقابل معدل 1991-2020 من NCEP/NCAR Reanalysis 1 (PSL/NOAA)، شبكة 2.5°، معدل شهري. الخطوط هي الارتفاع المطلق كل 60 م فالحالتين، واللون هو الانحراف فحالة الانحراف.</div>';
+  bindClose(s);
+  s.querySelectorAll('[data-ua-level]').forEach(b => b.onclick = async () => {
+    UA.level = Number(b.dataset.uaLevel);
+    s.querySelectorAll('[data-ua-level]').forEach(x => x.classList.toggle('on', x === b));
+    const f = await ensureUA(true);
+    if (f && (S.layer === 'ua' || S.layer === 'uaanom')) setLayer(UA.mode === 'anom' ? 'uaanom' : 'ua');
+  });
+  s.querySelectorAll('[data-ua-mode]').forEach(b => b.onclick = async () => {
+    UA.mode = b.dataset.uaMode;
+    s.querySelectorAll('[data-ua-mode]').forEach(x => x.classList.toggle('on', x === b));
+    const f = await ensureUA();
+    if (f) setLayer(UA.mode === 'anom' ? 'uaanom' : 'ua');
+  });
+  const cbtn = s.querySelector('#ua-compare');
+  cbtn.onclick = async () => {
+    cbtn.disabled = true; cbtn.textContent = 'كنقارن…';
+    try { await uaCompare(UA.level); } catch (e) { s.querySelector('#ua-cmp').innerHTML = '<div class="ua-note">' + e.message + '</div>'; }
+    cbtn.disabled = false; cbtn.textContent = 'عاود قارن النماذج';
+  };
+}
+
+// ---- how much each model moved since its previous run, at the centre and valid time ----
+async function uaStability(level, rows) {
+  const c = map.getCenter();
+  const out = {};
+  for (const r of rows) {
+    if (r.err || r.centre == null || !r.time) continue;
+    const up = MODEL_UP[r.key];
+    const url = 'https://previous-runs-api.open-meteo.com/v1/forecast?latitude=' + c.lat.toFixed(3)
+      + '&longitude=' + c.lng.toFixed(3) + '&hourly=geopotential_height_' + level + 'hPa&models=' + up
+      + '&past_days=2&forecast_days=1&timezone=UTC';
+    try {
+      const res = await fetchT(url, { cache: 'no-store' }, 12000);
+      if (!res.ok) continue;
+      const j = await res.json();
+      const h = (Array.isArray(j) ? j[0] : j).hourly || {};
+      const col = 'geopotential_height_' + level + 'hPa_' + up;
+      const arr = h[col] || h['geopotential_height_' + level + 'hPa'] || [];
+      const ts = h.time || [];
+      const k = ts.indexOf(r.time);
+      if (k >= 0 && typeof arr[k] === 'number') out[r.key] = r.centre - arr[k];
+    } catch (e) { /* stability is optional: a missing run must not break the comparison */ }
+  }
+  return out;
+}
+
+// ---- model to model at the same valid time (one request, every model) ----
+async function uaCompare(level) {
+  const bb = viewBox();
+  const { grid } = gridFor(bb);
+  const c = map.getCenter();
+  await loadClim();
+  const usable = MODELS.map(m => m[0]).filter(k => uaHas(level, k));
+  let set;
+  try { set = await fetchUAMulti(level, usable, bb); }
+  catch (e) {
+    set = {};
+    for (const k of usable) set[k] = { err: e.message };
+  }
+  const rows = [];
+  for (const m of MODELS) {
+    const key = m[0];
+    const f = set[key];
+    if (!f || f.err) { rows.push({ key, err: (f && f.err) || 'ما رجعش' }); continue; }
+    if (!uaHas(level, key)) { rows.push({ key, err: 'النموذج ما كيرجعش هاد المستوى' }); continue; }
+    const i = Math.min(S.idx, f.times.length - 1);
+    const g = f.grid, vals = f.ua[i];
+    const samp = (la, lo) => {
+      const fy = (la - g.lat[0]) / (g.lat[1] - g.lat[0]), fx = (lo - g.lon[0]) / (g.lon[1] - g.lon[0]);
+      if (!(fx >= 0 && fy >= 0 && fx <= g.nx - 1 && fy <= g.ny - 1)) return null;
+      const x0 = Math.min(g.nx - 2, Math.floor(fx)), y0 = Math.min(g.ny - 2, Math.floor(fy));
+      const tx = fx - x0, ty = fy - y0;
+      const a = vals[y0 * g.nx + x0], b = vals[y0 * g.nx + x0 + 1], d = vals[(y0 + 1) * g.nx + x0], e = vals[(y0 + 1) * g.nx + x0 + 1];
+      if (a == null || b == null || d == null || e == null) return null;
+      return (a * (1 - tx) + b * tx) * (1 - ty) + (d * (1 - tx) + e * tx) * ty;
+    };
+    const centre = samp(c.lat, c.lng);
+    const climv = climAt(c.lat, c.lng, Number(String(f.times[i]).slice(5, 7)) || 1);
+    rows.push({ key, level, centre, clim: climv, time: f.times[i] });
+  }
+  const stab = await uaStability(level, rows);
+  UA.cmp = { level, rows, stab, at: new Date().toISOString() };
+  renderCompare();
+}
+
+function renderCompare() {
+  const el = q('#ua-cmp');
+  if (!el || !UA.cmp) return;
+  const ok = UA.cmp.rows.filter(r => r.centre != null);
+  if (!ok.length) { el.innerHTML = '<div class="ua-note">ما كاينش معطيات للمقارنة.</div>'; return; }
+  const vals = ok.map(r => r.centre);
+  const mn = Math.min(...vals), mx = Math.max(...vals);
+  const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+  const spread = mx - mn;
+  const near = ok.filter(r => Math.abs(r.centre - mean) <= 60).length;
+  const above = ok.filter(r => r.clim != null && r.centre > r.clim).length;
+  const t = UA.cmp.rows[0].time || '';
+  let html = '<div class="ua-h">المقارنة فنفس الوقت: ' + UA.cmp.level + ' هكتوباسكال · ' + dmy(t) + ' ' + hm(t) + ' UTC</div>'
+    + '<table class="ua-t"><thead><tr><th>النموذج</th><th>الارتفاع (م)</th><th>الانحراف</th><th>تغيّر عن التشغيل السابق</th></tr></thead><tbody>';
+  for (const r of UA.cmp.rows) {
+    if (r.err) { html += '<tr><td>' + MODEL_AR[r.key] + '</td><td colspan="2" class="ua-err">' + r.err + '</td></tr>'; continue; }
+    const d = r.clim == null || r.centre == null ? null : r.centre - r.clim;
+    const st = (UA.cmp.stab && UA.cmp.stab[r.key] != null) ? UA.cmp.stab[r.key] : null;
+    html += '<tr><td>' + MODEL_AR[r.key] + (r.level !== UA.cmp.level ? ' (' + r.level + ')' : '') + '</td>'
+      + '<td dir="ltr">' + (r.centre == null ? '—' : n0(r.centre)) + '</td>'
+      + '<td dir="ltr" class="' + (d == null ? '' : d > 0 ? 'pos' : 'neg') + '">' + (d == null ? '—' : (d > 0 ? '+' : '') + n0(d)) + '</td>'
+      + '<td dir="ltr">' + (st == null ? '—' : (st > 0 ? '+' : '') + n0(st)) + '</td></tr>';
+  }
+  html += '</tbody></table>';
+  html += '<div class="ua-agree"><b>الاتفاق:</b> ' + near + ' من ' + ok.length + ' نماذج فمجال ±60 م من المتوسط ('
+    + n0(mean) + ' م). التشتت بين النماذج ' + n0(spread) + ' م'
+    + (spread > 120 ? ' — تشتت كبير، الثقة ضعيفة.' : spread > 60 ? ' — تشتت متوسط.' : ' — تشتت صغير، الثقة عالية.') + '</div>';
+  html += '<div class="ua-agree"><b>الانحراف:</b> ' + above + ' من ' + ok.length + ' نماذج فوق معدل 1991-2020، '
+    + (ok.length - above) + ' تحته. يعني احتمال أن يكون الارتفاع فوق المعدل ≈ ' + Math.round((above / ok.length) * 100) + '%.'
+    + ' <i>(احتمال تجريبي من تشتت النماذج، ماشي احتمال إحصائي كامل.)</i></div>';
+  // the clear result: the most likely height, the alternative, and how likely each is
+  const half = spread / 2;
+  const likely = Math.round((near / ok.length) * 100);
+  // who disagrees, and how much: the analysis line names the outlier instead of hinting
+  let out1 = null, outD = 0;
+  for (const r of ok) { const d = Math.abs(r.centre - mean); if (d > outD) { outD = d; out1 = r; } }
+  const stabVals = Object.values(UA.cmp.stab || {});
+  const stabMax = stabVals.length ? Math.max.apply(null, stabVals.map(Math.abs)) : null;
+  html += '<div class="ua-agree"><b>التحليل:</b> '
+    + (out1 ? 'أبعد نموذج عن المتوسط هو ' + MODEL_AR[out1.key] + ' بفرق ' + n0(outD) + ' م. ' : '')
+    + (spread > 120 ? 'هاد التشتت كبير وكيبين أن موضع الأخدود/السلسلة مازال ما تقررش، فالقراءة خاصها تكون حذرة. '
+       : spread > 60 ? 'تشتت متوسط: الشكل العام واضح ولكن التفاصيل (موضع المحور بالضبط) فيها خلاف. '
+       : 'النماذج شبه متفقين، يعني الشكل العلوي مستقر والقراءة قوية. ')
+    + (stabMax == null ? 'ما قدرناش نحسبو تغيّر التشغيل السابق لهاد الوقت.'
+       : 'أكبر تغيّر من التشغيل السابق ' + n0(stabMax) + ' م، ' + (stabMax > 60 ? 'يعني التوقعات مازال كتتحرك.' : 'يعني التوقعات مستقرة بين التشغيلات.'))
+    + '</div>';
+  html += '<div class="ua-res"><b>النتيجة:</b> الارتفاع الأرجح عند مركز الخريطة ' + n0(mean - half) + '–' + n0(mean + half)
+    + ' م (' + likely + '% من النماذج)، والبديل خارج هاد المجال ' + (100 - likely) + '%. '
+    + (above > ok.length / 2 ? 'الأغلبية فوق معدل 1991-2020، يعني ضغط علوي أقوى من المعتاد عند هاد المستوى.'
+       : above === ok.length / 2 ? 'النماذج منقسمة بحال بحال على المعدل، يعني الوضع غير مستقر.'
+       : 'الأغلبية تحت معدل 1991-2020، يعني أخدود علوي أعمق من المعتاد.') + '</div>';
+  el.innerHTML = html;
+}
+
+// wire the rail button and keep the layer honest when the model changes
+document.querySelectorAll('#rail button').forEach(b => {
+  if (b.dataset.layer !== 'ua') return;
+  b.onclick = async () => {
+    UA.mode = UA.mode || 'abs';
+    uaSheet();
+    const f = await ensureUA();
+    if (f) setLayer(UA.mode === 'anom' ? 'uaanom' : 'ua');
+  };
+});
+window.CZ_UA = () => JSON.stringify({ level: UA.level, mode: UA.mode, has: !!UA.field,
+  times: UA.field ? UA.field.times.length : 0, cmp: UA.cmp ? UA.cmp.rows.length : 0 });
 
 })();
