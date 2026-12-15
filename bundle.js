@@ -551,6 +551,7 @@ function paintInner() {
   ctx.putImageData(img, 0, 0);
   if (meta.iso) drawIso(ctx, iw, ih, rows, x0, x1, sample, meta.iso);
   if (meta.dir) drawArrows(ctx, iw, ih, yN, yS, x0, x1, sample, sampler(seriesOf(meta.dir)));
+  if (S.layer === 'mslp') pressureMarks();
   if (S.layer === 'temp' || S.layer === 'mslp') drawValues(ctx, iw, ih, yN, yS, x0, x1, sample, S.layer === 'temp' ? 1 : 0, S.layer === 'temp' ? '°' : '');
   const src = { type: 'image', url: cv.toDataURL('image/png'), coordinates: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] };
   if (S.imgId && map.getSource(S.imgId)) {
@@ -1059,9 +1060,9 @@ function wakeParticles() { pIdle = 0; if (!pRAF && (S.layer === 'wind' || S.laye
 
 // ---------- pressure systems: H / L with their real names ----------
 const SYSTEMS = [
-  { ar: 'المرتفع الأزوري', type: 'H', box: [-45, 18, -8, 48] },
+  { ar: 'المرتفع الأزوري', type: 'H', box: [-45, 22, -14, 46] },
   { ar: 'مرتفع سيبيريا', type: 'H', box: [55, 42, 140, 68] },
-  { ar: 'المرتفع الصحراوي', type: 'H', box: [-15, 15, 35, 35] },
+  { ar: 'المرتفع الصحراوي', type: 'H', box: [-16, 14, 35, 36] },
   { ar: 'منخفض أيسلندا', type: 'L', box: [-45, 52, -5, 72] },
   { ar: 'منخفض البحر المتوسط', type: 'L', box: [-5, 30, 40, 46] },
   { ar: 'منخفض السودان الحراري', type: 'L', box: [12, 5, 40, 20] },
