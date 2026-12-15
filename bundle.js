@@ -210,7 +210,7 @@ const LAYERS = {
   ua:    { field: 'ua',     dir: null,     unit: 'م',     scale: 1,   alpha: 0.62, iso: 60,   floor: null, dec: 0,
            ar: 'ارتفاع 500 هكتوباسكال', read: 'خطوط الارتفاع كل 60 متر. الأزرق منخفض (أخدود) والأحمر مرتفع (حيد).' },
   uaanom:{ field: 'anom',   dir: null,     unit: 'م',     scale: 1,   alpha: 0.66, iso: 60,   floor: null, dec: 0,
-           ar: 'انحراف 500 هكتوباسكال عن معدل 1991-2020', read: 'الأزرق تحت المعدل والأحمر فوق المعدل. الخطوط هي الارتفاع المطلق كل 60 متر.', ref: '' },
+           ar: 'انحراف 500 هكتوباسكال عن معدل \u20661991-2020\u2069', read: 'الأزرق تحت المعدل والأحمر فوق المعدل. الخطوط هي الارتفاع المطلق كل 60 متر.', ref: '' },
   cloud: { field: 'cloud',  dir: null,     unit: '%',     scale: 1,   alpha: 0.80, iso: null, floor: 8,    dec: 0,
            ar: 'تغطية السماء بالسحاب', read: 'نسبة السماء المغطاة. الرمادي الغامق سماء مسدودة، والفاتح سماء صافية.' },
 };
@@ -1376,7 +1376,7 @@ async function loadClim() {
     return a;
   });
   UA.clim = j;
-  LAYERS.uaanom.ref = 'المرجع: ' + j.source + ' · معدل ' + j.period + ' · مستوى ' + j.level + ' هكتوباسكال';
+  LAYERS.uaanom.ref = 'المرجع: ' + j.source + ' · معدل \u2066' + j.period + '\u2069 · مستوى ' + j.level + ' هكتوباسكال';
   return j;
 }
 
@@ -1474,7 +1474,7 @@ async function ensureUA(force) {
       UA.field = f;
       UA.key = want;
       LAYERS.ua.ar = 'ارتفاع ' + level + ' هكتوباسكال';
-      LAYERS.uaanom.ar = 'انحراف ' + level + ' هكتوباسكال عن معدل 1991-2020';
+      LAYERS.uaanom.ar = 'انحراف ' + level + ' هكتوباسكال عن معدل \u20661991-2020\u2069';
       S.idx = idxForNow(f.times);
       q('#slider').max = String(f.times.length - 1);
       q('#slider').value = String(S.idx);
@@ -1500,10 +1500,10 @@ function uaSheet() {
     + '<div class="ua-note">' + MODEL_AR[key] + ' كيرجع ' + levels.length + ' مستوى. المستويات اللي ما كيرجعهاش النموذج ما كتبانش.</div></div>'
     + '<div class="ua-row"><b>العرض</b><div class="ua-chips" id="ua-mode">'
     + '<button data-ua-mode="abs"' + (UA.mode === 'abs' ? ' class="on"' : '') + '>ارتفاع مطلق</button>'
-    + '<button data-ua-mode="anom"' + (UA.mode === 'anom' ? ' class="on"' : '') + '>انحراف 1991-2020</button></div></div>'
+    + '<button data-ua-mode="anom"' + (UA.mode === 'anom' ? ' class="on"' : '') + '>انحراف \u20661991-2020\u2069</button></div></div>'
     + '<div class="ua-row"><button class="ua-go" id="ua-compare">قارن النماذج فهاد المستوى</button></div>'
     + '<div id="ua-cmp" class="ua-cmp"></div>'
-    + '<div class="pt-foot">الانحراف محسوب مقابل معدل 1991-2020 من NCEP/NCAR Reanalysis 1 (PSL/NOAA)، شبكة 2.5°، معدل شهري. الخطوط هي الارتفاع المطلق كل 60 م فالحالتين، واللون هو الانحراف فحالة الانحراف.</div>';
+    + '<div class="pt-foot">الانحراف محسوب مقابل معدل \u20661991-2020\u2069 من NCEP/NCAR Reanalysis 1 (PSL/NOAA)، شبكة 2.5°، معدل شهري. الخطوط هي الارتفاع المطلق كل 60 م فالحالتين، واللون هو الانحراف فحالة الانحراف.</div>';
   bindClose(s);
   s.querySelectorAll('[data-ua-level]').forEach(b => b.onclick = async () => {
     UA.level = Number(b.dataset.uaLevel);
@@ -1666,15 +1666,15 @@ function renderCompare() {
   html += '<div class="ua-agree"><b>الاتفاق:</b> ' + near + ' من ' + ok.length + ' نماذج فمجال ±60 م من المتوسط ('
     + n0(mean) + ' م). التشتت بين النماذج ' + n0(spread) + ' م'
     + (spread > 120 ? ' — تشتت كبير، الثقة ضعيفة.' : spread > 60 ? ' — تشتت متوسط.' : ' — تشتت صغير، الثقة عالية.') + '</div>';
-  html += '<div class="ua-agree"><b>الانحراف:</b> ' + above + ' من ' + ok.length + ' نماذج فوق معدل 1991-2020، '
+  html += '<div class="ua-agree"><b>الانحراف:</b> ' + above + ' من ' + ok.length + ' نماذج فوق معدل \u20661991-2020\u2069، '
     + (ok.length - above) + ' تحته. هادي حصّة النماذج، ماشي احتمال.</div>';
   const e = UA.cmp.ens;
   if (e && e.n) {
     const pt = UA.cmp.pt || {};
     html += '<div class="ua-agree"><b>أعضاء المجموعة:</b> ' + e.groups.join(' + ') + ' = ' + e.n + ' عضو فنفس الوقت، فالنقطة '
-      + Math.abs(pt.lat) + '°' + (pt.lat >= 0 ? 'N' : 'S') + ' ' + Math.abs(pt.lng) + '°' + (pt.lng >= 0 ? 'E' : 'W') + '. '
-      + 'المتوسط ' + n0(e.mean) + ' م، ومجال 10–90% من الأعضاء ' + n0(e.p10) + '–' + n0(e.p90) + ' م'
-      + (e.above == null ? '.' : '، و' + e.above + ' عضو فوق معدل 1991-2020.')
+      + '\u2066' + Math.abs(pt.lat) + '°' + (pt.lat >= 0 ? 'N' : 'S') + ' ' + Math.abs(pt.lng) + '°' + (pt.lng >= 0 ? 'E' : 'W') + '\u2069' + '. '
+      + 'المتوسط ' + n0(e.mean) + ' م، ومجال \u206610–90%\u2069 من الأعضاء ' + '\u2066' + n0(e.p10) + '–' + n0(e.p90) + '\u2069' + ' م'
+      + (e.above == null ? '.' : '، و' + e.above + ' عضو فوق معدل \u20661991-2020\u2069.')
       + ' <i>المصدر: Open-Meteo ensemble API (ECMWF ENS، 51 عضو، كل ساعة). الرقم هنا محسوب فالنقطة بالضبط، والجدول فوق مقروء من شبكة العرض، '
       + 'هاد الفرق كيرجع لدقة الشبكة، ماشي لخطأ فالمعطيات.</i></div>';
   } else if (e && e.err) {
@@ -1703,9 +1703,9 @@ function renderCompare() {
     const side = a >= b ? 'فوق' : 'تحت';
     const win = a >= b ? a : b;
     html += '<div class="ua-res"><b>النتيجة:</b> '
-      + (win === n ? 'المجموعة كلها (' + n + ' من ' + n + ' عضو) ' + side + ' معدل 1991-2020'
-                   : win + ' من ' + n + ' عضو (' + share(win) + ') ' + side + ' معدل 1991-2020')
-      + '، والمجال الأرجح ' + n0(e.p10) + '–' + n0(e.p90) + ' م (10–90% من الأعضاء) حول متوسط ' + n0(e.mean) + ' م. '
+      + (win === n ? 'المجموعة كلها (' + n + ' من ' + n + ' عضو) ' + side + ' معدل \u20661991-2020\u2069'
+                   : win + ' من ' + n + ' عضو (' + share(win) + ') ' + side + ' معدل \u20661991-2020\u2069')
+      + '، والمجال الأرجح ' + '\u2066' + n0(e.p10) + '–' + n0(e.p90) + '\u2069' + ' م (\u206610–90%\u2069 من الأعضاء) حول متوسط ' + n0(e.mean) + ' م. '
       + 'البديل: ' + (b === 0 ? 'ما كاينش عضو واحد ' + (side === 'فوق' ? 'تحت' : 'فوق') + ' المعدل.'
          : a === 0 ? 'ما كاينش عضو واحد فوق المعدل.'
          : (a >= b ? b : a) + ' من ' + n + ' عضو (' + share(Math.min(a, b)) + ') ' + (side === 'فوق' ? 'تحت' : 'فوق') + ' المعدل.')
