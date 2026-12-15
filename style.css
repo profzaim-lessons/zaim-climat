@@ -250,3 +250,24 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--txt);
 .cz-hl b{font-size:13px}
 .cz-hl i{font-size:9px}
 .cz-hl span{background:transparent;padding:0;font-size:9px}
+
+/* upper air sheet */
+.ua-row{margin:10px 0}
+.ua-row>b{display:block;font-size:12px;opacity:.7;margin-bottom:6px}
+.ua-chips{display:flex;flex-wrap:wrap;gap:6px}
+.ua-chips button{border:1px solid rgba(20,40,60,.18);background:#fff;border-radius:9px;padding:6px 10px;font:700 12px 'Tajawal',system-ui;color:#20364c}
+.ua-chips button.on{background:#20364c;color:#fff;border-color:#20364c}
+.ua-note{font-size:11px;opacity:.65;margin-top:6px;line-height:1.5}
+.ua-go{width:100%;border:0;border-radius:11px;background:#20364c;color:#fff;padding:11px;font:700 13px 'Tajawal',system-ui}
+.ua-cmp{margin-top:10px}
+.ua-h{font:700 12px 'Tajawal',system-ui;margin-bottom:6px}
+.ua-t{width:100%;border-collapse:collapse;font:600 12px 'Tajawal',system-ui}
+.ua-t th{text-align:right;font-weight:700;opacity:.6;padding:5px 4px;border-bottom:1px solid rgba(20,40,60,.14)}
+.ua-t td{padding:5px 4px;border-bottom:1px solid rgba(20,40,60,.07)}
+.ua-t td.pos{color:#9d1f1f}
+.ua-t td.neg{color:#123f8a}
+.ua-t td.ua-err{color:#9d1f1f;font-size:11px}
+.ua-agree{font:600 11.5px 'Tajawal',system-ui;line-height:1.7;margin-top:8px;opacity:.9}
+.lg-src{font:600 10px 'Tajawal',system-ui;opacity:.6;margin-top:4px}
+
+.ua-res{font:700 12px 'Tajawal',system-ui;line-height:1.75;margin-top:10px;padding:10px;border-radius:11px;background:rgba(32,54,76,.06)}
