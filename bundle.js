@@ -450,14 +450,16 @@ function drawValues() {
     lctx.fillText(txt, pt.x, pt.y);
   }
 }
+let GRID_MULT = 1;   // the marine layer asks for a finer grid: its data is cheap and the ocean is thin
 function gridSize(bb) {
   const span = Math.abs(bb[2] - bb[0]);
+  const m = GRID_MULT;
   // Open-Meteo bills (points x models x variables)/10 against 5000 per hour:
   // these sizes keep one full map load near 110 units.
-  if (span > 150) return [18, 12];
-  if (span > 60) return [14, 10];
-  if (span > 18) return [12, 9];
-  return [9, 7];
+  if (span > 150) return [Math.round(18 * m), Math.round(12 * m)];
+  if (span > 60) return [Math.round(14 * m), Math.round(10 * m)];
+  if (span > 18) return [Math.round(12 * m), Math.round(9 * m)];
+  return [Math.round(9 * m), Math.round(7 * m)];
 }
 const VARS = { wind_speed_10m: 'wspeed', wind_direction_10m: 'wdir', wind_gusts_10m: 'wgust',
   precipitation: 'precip', temperature_2m: 'temp', pressure_msl: 'mslp', cloud_cover: 'cloud',
@@ -587,7 +589,7 @@ const field = () => {
   return S.fields[S.model] || null;
 };
 function seriesOf(name) { const f = field(); if (!f || !f[name]) return null; return f[name][Math.min(S.idx, f[name].length - 1)] || null; }
-function sampler(values) {
+function sampler(values, lenient) {
   const f = field();
   if (!f || !values) return () => null;
   const { lat, lon, nx, ny } = f.grid;
@@ -598,7 +600,19 @@ function sampler(values) {
     const x0 = Math.min(nx - 2, Math.floor(fx)), y0 = Math.min(ny - 2, Math.floor(fy));
     const tx = fx - x0, ty = fy - y0;
     const a = values[y0 * nx + x0], b = values[y0 * nx + x0 + 1], c = values[(y0 + 1) * nx + x0], d = values[(y0 + 1) * nx + x0 + 1];
-    if (a == null || b == null || c == null || d == null) return null;
+    if (a == null || b == null || c == null || d == null) {
+      // a field with holes (marine data has none over land) must still read as a continuous
+      // field over the water: average whatever corners are valid, weighted by distance
+      if (!lenient) return null;
+      // clip at the data edge: a pixel whose nearest node has no value stays empty, so the
+      // field stops at the coast instead of bleeding inland
+      const nx0 = Math.round(fx), ny0 = Math.round(fy);
+      if (values[ny0 * nx + nx0] == null) return null;
+      let sw = 0, sv = 0;
+      const w = [[a, (1 - tx) * (1 - ty)], [b, tx * (1 - ty)], [c, (1 - tx) * ty], [d, tx * ty]];
+      for (const it of w) { if (it[0] != null) { sw += it[1]; sv += it[0] * it[1]; } }
+      return sw > 0.02 ? sv / sw : null;
+    }
     return (a * (1 - tx) + b * tx) * (1 - ty) + (c * (1 - tx) + d * tx) * ty;
   };
 }
@@ -637,7 +651,8 @@ function paintInner() {
   const tStart = performance.now();
   const meta = LAYERS[S.layer];
   const values = seriesOf(meta.field);
-  const sample = sampler(values);
+  const marine = S.layer === 'marine';
+  const sample = sampler(values, marine);
   const g = f.grid;
   const south = g.lat[0], north = g.lat[g.lat.length - 1], west = g.lon[0], east = g.lon[g.lon.length - 1];
   const dpr = Math.min(window.devicePixelRatio || 1, 3);
@@ -687,7 +702,7 @@ function paintInner() {
   ctx.putImageData(img, 0, 0);
   let tp = pt('pixels', tStart);
   if (meta.iso) drawIso(ctx, iw, ih, rows, x0, x1, S.layer === 'uaanom' ? sampler(seriesOf('ua')) : sample, S.layer === 'uaanom' ? 60 : meta.iso);
-  if (meta.dir) drawArrows(ctx, iw, ih, yN, yS, x0, x1, sample, sampler(seriesOf(meta.dir)));
+  if (meta.dir) drawArrows(ctx, iw, ih, yN, yS, x0, x1, sample, sampler(seriesOf(meta.dir), marine));
   if (S.layer === 'mslp') pickHL();
   tp = pt('draw', tp);
   if (S.imgId && !map.getSource(S.imgId)) { S.imgId = null; S.pendingImg = false; }
@@ -843,6 +858,7 @@ async function load(force, key) {
   // the marine API rejects the polar south (a -84 grid returns 400), so the marine raster
   // covers the oceans it actually serves instead of failing the whole layer
   if (S.layer === 'marine') bb = [bb[0], Math.max(bb[1], -70), bb[2], Math.min(bb[3], 80)];
+  GRID_MULT = S.layer === 'marine' ? 2 : 1;
   const have = (S.fields[key] && S.fields[key].have) || [];
   const missing = (LAYER_VARS[S.layer] || Object.keys(VARS)).some(v => have.indexOf(v) < 0);
   if (!force && S.fields[key] && covers(key, bb) && !missing) { if (key === S.model) { paint(); readout(); } return; }
@@ -1347,6 +1363,7 @@ window.CZ_FORCE = () => {
   return JSON.stringify({ field: !!map.getSource('field'), layer: !!map.getLayer('field-layer'),
     srcs: Object.keys(map.getStyle().sources || {}), px: S.pxCount, err: window.__paintErr });
 };
+window.CZ_GOTO = (lat, lon, z) => { map.jumpTo({ center: [lon, lat], zoom: z || map.getZoom() }); return JSON.stringify({ c: map.getCenter(), z: map.getZoom() }); };
 window.CZ_STATE = () => JSON.stringify({ imgId: S.imgId, ready: S.ready, pending: S.pendingImg, moving: map.isMoving(), local: localBasemap });
 
 // ---------- wiring ----------
