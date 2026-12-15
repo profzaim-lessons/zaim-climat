@@ -363,19 +363,20 @@ function buildLabels() {
 function measureLabels() { /* widths are measured on the canvas, nothing to do here */ }
 function placeLabels() { if (lRAF) return; lRAF = requestAnimationFrame(drawLabels); }
 const PLACED = [];          // every rect already drawn: cards win, then names, then numbers
-const HL_H = 27;
+const HL_H = 22;
 function hits(r) {
   for (const p of PLACED) if (!(r.x + r.w < p.x || p.x + p.w < r.x || r.y + r.h < p.y || p.y + p.h < r.y)) return true;
   return false;
 }
-function hlCardW(name) {
+// one line per marker: the name reads first, the value sits after it in small type
+function hlCardW(name, val) {
   labelCanvas();
   if (!lctx) return 54;
-  lctx.font = '900 12px Tajawal, system-ui, sans-serif';
-  const a1 = lctx.measureText('H 1029').width;
-  lctx.font = '700 9px Tajawal, system-ui, sans-serif';
-  const b1 = lctx.measureText(name || '').width;
-  return Math.ceil(Math.max(a1, b1) + 13);
+  lctx.font = '700 11px Tajawal, system-ui, sans-serif';
+  const a1 = lctx.measureText(name || '').width;
+  lctx.font = '900 10px Tajawal, system-ui, sans-serif';
+  const b1 = lctx.measureText(val || 'H 1029').width;
+  return Math.ceil(a1 + b1 + 20);
 }
 function drawLabels() {
   lRAF = 0;
@@ -391,7 +392,7 @@ function drawLabels() {
   // pressure cards are drawn last and own their space, so they are reserved first
   if (S.layer === 'mslp') for (const c of hlPicks) {
     const pt = map.project([c.lon, c.lat]);
-    const cw = hlCardW(c.name);
+    const cw = hlCardW(c.name, c.type + ' ' + n0(c.v));
     PLACED.push({ x: pt.x - cw / 2 - 2, y: pt.y - HL_H / 2 - 2, w: cw + 4, h: HL_H + 4 });
   }
   for (const L of labels) {
@@ -450,13 +451,20 @@ function gridSize(bb) {
   const span = Math.abs(bb[2] - bb[0]);
   // Open-Meteo bills (points x models x variables)/10 against 5000 per hour:
   // these sizes keep one full map load near 110 units.
-  if (span > 150) return [14, 9];
-  if (span > 60) return [12, 9];
-  if (span > 18) return [11, 8];
+  if (span > 150) return [18, 12];
+  if (span > 60) return [14, 10];
+  if (span > 18) return [12, 9];
   return [9, 7];
 }
 const VARS = { wind_speed_10m: 'wspeed', wind_direction_10m: 'wdir', wind_gusts_10m: 'wgust',
   precipitation: 'precip', temperature_2m: 'temp', pressure_msl: 'mslp', cloud_cover: 'cloud' };
+// one layer needs one or two variables: fetching the other five costs 5x the quota
+// and 5x the payload for numbers nobody is looking at
+const LAYER_VARS = {
+  temp: ['temperature_2m'], rain: ['precipitation'],
+  wind: ['wind_speed_10m', 'wind_direction_10m'], gust: ['wind_gusts_10m'],
+  mslp: ['pressure_msl'], cloud: ['cloud_cover'],
+};
 const TTL = 30 * 60 * 1000;
 const BATCH = 40;
 // Session memory only: nothing is written to the device, nothing is served from disk.
@@ -493,9 +501,10 @@ const covers = (key, bb) => {
   return inside && okSpan;
 };
 
-async function fetchField(bb, key) {
+async function fetchField(bb, key, need) {
   const { grid, pts } = gridFor(bb);
-  const hourly = Object.keys(VARS).join(',');
+  const vars = (need && need.length ? need : Object.keys(VARS));
+  const hourly = vars.join(',');
   const up = MODEL_UP[key];
   const recs = [];
   let waits = 0;
@@ -503,7 +512,7 @@ async function fetchField(bb, key) {
     const ch = pts.slice(k, k + BATCH);
     const url = 'https://api.open-meteo.com/v1/forecast?latitude=' + ch.map(p => p[0]).join(',')
       + '&longitude=' + ch.map(p => p[1]).join(',') + '&hourly=' + hourly + '&models=' + up
-      + '&wind_speed_unit=ms&forecast_days=2&timezone=UTC';
+      + '&wind_speed_unit=ms&forecast_days=15&timezone=UTC';
     let r = await fetchT(url, { cache: 'no-store' }, 14000);
     if (r.status === 429 && waits < 1) {
       waits++;
@@ -526,12 +535,20 @@ async function fetchField(bb, key) {
     for (const x of arr) { if (!x.hourly || !x.hourly.time) throw new Error('رد بلا معطيات'); recs.push(x); }
     if (k + BATCH < pts.length) await new Promise(res => setTimeout(res, 180));
   }
-  const times = recs[0].hourly.time.slice(0, 48);
+  // 15 days on the axis: hourly for the first 3 days, then every 3rd hour, which is
+  // the resolution the models actually run at further out
+  const all = recs[0].hourly.time;
+  const keep = [];
+  for (let i = 0; i < all.length; i++) if (i <= 72 || i % 3 === 0) keep.push(i);
+  const times = keep.map(i => all[i]);
   const f = { model: key, modelAr: MODEL_AR[key], upstream: up, source: 'Open-Meteo', updated: new Date().toISOString(),
     live: true, grid, times, resolution: +((grid.lat[1] - grid.lat[0]) || 0.5).toFixed(2) };
-  for (const [api, name] of Object.entries(VARS)) {
+  f.have = vars.slice();
+  for (const api of vars) {
+    const name = VARS[api];
+    if (!name) continue;
     const col = api + '_' + up;
-    f[name] = times.map((_, t) => recs.map(x => {
+    f[name] = keep.map(t => recs.map(x => {
       const raw = x.hourly[col] !== undefined ? x.hourly[col] : x.hourly[api];
       const v = raw ? raw[t] : null;
       return typeof v === 'number' && Number.isFinite(v) ? v : null;
@@ -796,6 +813,7 @@ function readout() {
 
 // ---------- loading ----------
 function apply(res, key) {
+  if (!window.__firstField) window.__firstField = Math.round(performance.now());
   S.raster = null;   // new numbers for the same box must repaint, not be skipped as 'already covered'
   S.fields[key] = res.data;
   S.box[key] = res.bbox;
@@ -812,13 +830,16 @@ async function load(force, key) {
   key = key || S.model;
   if (S.loading) { S.pending = key; return S.loading; }
   const bb = viewBox();
-  if (!force && S.fields[key] && covers(key, bb)) { if (key === S.model) { paint(); readout(); } return; }
-  const ck = 'live|' + key + '|' + boxKey(bb);
+  const have = (S.fields[key] && S.fields[key].have) || [];
+  const missing = (LAYER_VARS[S.layer] || Object.keys(VARS)).some(v => have.indexOf(v) < 0);
+  if (!force && S.fields[key] && covers(key, bb) && !missing) { if (key === S.model) { paint(); readout(); } return; }
+  const need = LAYER_VARS[S.layer] || Object.keys(VARS);
+  const ck = 'live|' + key + '|' + need.join('+') + '|' + boxKey(bb);
   S.loading = (async () => {
     const hit = await cGet(ck);
     if (hit && Date.now() - hit.at < TTL && !force) { apply(hit, key); return; }
     try {
-      const res = await fetchField(bb, key);
+      const res = await fetchField(bb, key, need);
       res.at = Date.now();
       await cPut(ck, res);
       apply(res, key);
@@ -852,6 +873,7 @@ async function setLayer(name) {
   });
   legend(); paint(); readout();
   if ((name === 'ua' || name === 'uaanom') && typeof ensureUA === 'function' && !UA.field) ensureUA();
+  else if (LAYER_VARS[name] && typeof load === 'function') load(false, S.model);
 }
 function setModel(key) {
   S.model = key;
@@ -1183,15 +1205,22 @@ function wakeParticles() { pIdle = 0; if (!pRAF && (S.layer === 'wind' || S.laye
 
 // ---------- pressure systems: H / L with their real names ----------
 const SYSTEMS = [
-  { ar: 'المرتفع الأزوري', type: 'H', box: [-45, 22, -14, 46] },
-  { ar: 'مرتفع سيبيريا', type: 'H', box: [55, 42, 140, 68] },
-  { ar: 'المرتفع الصحراوي', type: 'H', box: [-16, 14, 35, 36] },
-  { ar: 'منخفض أيسلندا', type: 'L', box: [-45, 52, -5, 72] },
-  { ar: 'منخفض البحر المتوسط', type: 'L', box: [-5, 30, 40, 46] },
-  { ar: 'منخفض السودان الحراري', type: 'L', box: [12, 5, 40, 20] },
-  { ar: 'منخفض البحر الأحمر', type: 'L', box: [30, 12, 45, 30] },
+  // --- highs: the subtropical ridges and the continental winter highs ---
+  { ar: 'المرتفع الأزوري', type: 'H', box: [-45, 22, -8, 44] },
+  { ar: 'المرتفع الصحراوي', type: 'H', box: [-18, 12, 35, 36] },
+  { ar: 'المرتفع السيبيري', type: 'H', box: [55, 42, 140, 68] },
+  { ar: 'المرتفع الهاوايي', type: 'H', box: [160, 22, -135, 48] },
+  { ar: 'المرتفع الجنوب أطلسي', type: 'H', box: [-40, -38, 10, -14] },
+  { ar: 'المرتفع الجنوب هادي', type: 'H', box: [-130, -45, -70, -20] },
+  { ar: 'المرتفع الهندي الجنوبي', type: 'H', box: [30, -45, 100, -20] },
+  { ar: 'المرتفع الأسترالي', type: 'H', box: [110, -40, 160, -18] },
+  // --- lows: the subpolar troughs and the regional thermal lows ---
+  { ar: 'منخفض أيسلندا', type: 'L', box: [-50, 52, -5, 72] },
+  { ar: 'منخفض ألوشيان', type: 'L', box: [160, 45, -150, 62] },
   { ar: 'منخفض خليج جنوى', type: 'L', box: [5, 40, 20, 48] },
-  { ar: 'المرتفع الآزوري الشمالي', type: 'H', box: [-60, 45, -10, 70] },
+  { ar: 'منخفض البحر المتوسط', type: 'L', box: [-5, 30, 40, 46] },
+  { ar: 'منخفض البحر الأحمر', type: 'L', box: [30, 12, 45, 30] },
+  { ar: 'منخفض السودان الحراري', type: 'L', box: [10, 5, 40, 20] },
 ];
 let hlPicks = [];
 function clearHL() { hlPicks = []; placeLabels(); }
@@ -1201,7 +1230,9 @@ function hlName(type, la, lo) {
   const pre = type === 'H' ? 'مرتفع ' : 'منخفض ';
   for (const s2 of SYSTEMS) {
     if (s2.type !== type) continue;
-    if (lo >= s2.box[0] && la >= s2.box[1] && lo <= s2.box[2] && la <= s2.box[3]) return s2.ar;
+    const [w2, s2a, e2, n2] = s2.box;
+    const inLon = e2 >= w2 ? (lo >= w2 && lo <= e2) : (lo >= w2 || lo <= e2);  // a box may cross the dateline
+    if (inLon && la >= s2a && la <= n2) return s2.ar;
   }
   let bn = null, bd = 1e9;
   for (const oc of OCEANS) {
@@ -1257,7 +1288,7 @@ function pickHL() {
     const cands = [full, full.replace('فوق ', '')];
     let name = null, cw = 0;
     for (const nm of cands) {
-      const w2 = hlCardW(nm);
+      const w2 = hlCardW(nm, c.type + ' ' + n0(c.v));
       if (pt.x - w2 / 2 >= 8 && pt.x + w2 / 2 <= box.width - guard - 8 && pt.y >= 60 && pt.y <= box.height - 122) { name = nm; cw = w2; break; }
     }
     if (!name) continue;   // no room for a card at this centre: skip it rather than show a nameless one
@@ -1276,18 +1307,23 @@ function drawHL() {
   for (const c of hlPicks) {
     const pt = map.project([c.lon, c.lat]);
     const nm = c.name || '';
-    const cw = hlCardW(nm), chh = HL_H;
+    const val = c.type + ' ' + n0(c.v);
+    const cw = hlCardW(nm, val), chh = HL_H;
     const x = pt.x - cw / 2, y = pt.y - chh / 2;
     lctx.beginPath();
     if (lctx.roundRect) lctx.roundRect(x, y, cw, chh, 8); else lctx.rect(x, y, cw, chh);
     lctx.fillStyle = 'rgba(255,255,255,.94)'; lctx.fill();
     lctx.strokeStyle = 'rgba(10,20,30,.16)'; lctx.lineWidth = 1; lctx.stroke();
+    const my = y + chh / 2;
+    lctx.textAlign = 'left';
+    lctx.font = '700 11px Tajawal, system-ui, sans-serif';
+    lctx.fillStyle = 'rgba(16,32,48,.96)';
+    lctx.fillText(nm, x + 7, my);
+    const nw = lctx.measureText(nm).width;
+    lctx.font = '900 10px Tajawal, system-ui, sans-serif';
     lctx.fillStyle = c.type === 'H' ? '#9d1f1f' : '#123f8a';
-    lctx.font = '900 12px Tajawal, system-ui, sans-serif';
-    lctx.fillText(c.type + ' ' + n0(c.v), pt.x, y + 8.5);
-    lctx.font = '700 9px Tajawal, system-ui, sans-serif';
-    lctx.fillStyle = 'rgba(20,40,60,.94)';
-    lctx.fillText(nm, pt.x, y + 19);
+    lctx.fillText(val, x + 7 + nw + 5, my + 0.5);
+    lctx.textAlign = 'center';
   }
 }
 
