@@ -221,6 +221,14 @@ const RAMPS = {
 const S = { layer: 'temp', model: 'ecmwf', idx: 0, fields: {}, src: {}, box: {}, times: [], grid: null, bbox: null,
   touched: false, loading: null, pending: false, imgId: null, playing: null, ready: false, place: null, point: null };
 const q = (s) => document.querySelector(s);
+// the layer rail floats over the right edge of the map: keep map text and markers out from under it
+function railGuard() {
+  const rail = q('#rail');
+  const cb = map.getContainer().getBoundingClientRect();
+  if (!rail) return 24;
+  const r = rail.getBoundingClientRect();
+  return Math.max(24, cb.right - r.left + 10);
+}
 const n1 = (v) => (v == null || !Number.isFinite(v) ? '—' : (Math.round(v * 10) / 10).toFixed(1));
 const n0 = (v) => (v == null || !Number.isFinite(v) ? '—' : String(Math.round(v)));
 const dmy = (iso) => { const s = String(iso || ''); return s.length >= 10 ? s.slice(8, 10) + '-' + s.slice(5, 7) : '—'; };
@@ -332,7 +340,7 @@ function placeLabels() {
   const placed = [];
   for (const L of labels) {
     const pt = map.project([L.lon, L.lat]);
-    const vis = z >= L.minZ && pt.x > 10 && pt.y > 8 && pt.x < box.width - 10 && pt.y < box.height - 96;
+    const vis = z >= L.minZ && pt.x > 10 && pt.y > 8 && pt.x < box.width - railGuard() - 6 && pt.y < box.height - 96;
     if (!vis) { L.el.style.display = 'none'; continue; }
     const w = L.w || 30, h = L.h || 14, gap = 3;
     const cand = { x: pt.x - w / 2 - gap, y: pt.y - h / 2 - gap, w: w + gap * 2, h: h + gap * 2 };
@@ -571,6 +579,7 @@ function drawValues(ctx, iw, ih, yN, yS, x0, x1, sample, dec, unit) {
   const stepPx = Math.max(150, 1500 / g.nx);
   const gstep = Math.max(1, Math.round(stepPx / pxPerDeg / ((g.lon[1] - g.lon[0]) || 1)));
   const size = Math.round(Math.max(9, Math.min(15, iw / 44)));
+  const guardPx = railGuard() * (iw / Math.max(1, map.getContainer().clientWidth));
   ctx.font = '700 ' + size + 'px Tajawal, system-ui, sans-serif';
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   for (let j = 0; j < g.ny; j += gstep) for (let i = 0; i < g.nx; i += gstep) {
@@ -579,7 +588,7 @@ function drawValues(ctx, iw, ih, yN, yS, x0, x1, sample, dec, unit) {
     if (v == null) continue;
     const X = ((lo - x0) / (x1 - x0)) * iw;
     const Y = ((merc(la) - yN) / (yS - yN)) * ih;
-    if (X < 24 || Y < 24 || X > iw - 24 || Y > ih - 24) continue;
+    if (X < 24 || Y < 24 || X > iw - 24 - guardPx || Y > ih - 24) continue;
     const txt = (dec ? n1(v) : n0(v)) + unit;
     ctx.lineWidth = Math.max(3, size / 3.4);
     ctx.strokeStyle = 'rgba(6,16,26,.72)';
@@ -1106,7 +1115,7 @@ function pressureMarks() {
     if (picked.length >= 5) break;
     if (picked.some(k => Math.hypot(k.j - c.j, k.i - c.i) < 2.5)) continue;
     const pt = map.project([g.lon[c.i], g.lat[c.j]]);
-    if (pt.x < 40 || pt.y < 50 || pt.x > box.width - 40 || pt.y > box.height - 110) continue;
+    if (pt.x < 40 || pt.y < 50 || pt.x > box.width - railGuard() - 30 || pt.y > box.height - 110) continue;
     if (taken.some(t => Math.abs(t.x - pt.x) < 96 && Math.abs(t.y - pt.y) < 62)) continue;
     taken.push(pt); picked.push(c);
   }
