@@ -1352,6 +1352,20 @@ q('#play').addEventListener('click', () => {
 });
 q('#searchBtn').onclick = () => openSearch();
 q('#guideBtn').onclick = () => openGuide();
+// «دراسة الأفق»: the medium-range reading, built from the same point the map is centred on
+(function () {
+  const tb = document.querySelector('.tools');
+  if (!tb || document.querySelector('#anaBtn')) return;
+  const b = document.createElement('button');
+  b.id = 'anaBtn'; b.textContent = 'دراسة الأفق';
+  tb.appendChild(b);
+  b.onclick = () => {
+    const c = map.getCenter();
+    const label = (S.place && Math.abs(S.place.lat - c.lat) < 0.5 && Math.abs(S.place.lon - c.lng) < 0.5)
+      ? S.place.name + (S.place.country ? ' · ' + S.place.country : '') : null;
+    if (window.openAna) window.openAna(c.lat, c.lng, label, S.model);
+  };
+})();
 q('#wingBtn').onclick = () => {
   const c = map.getCenter();
   const label = (S.place && Math.abs(S.place.lat - c.lat) < 0.5 && Math.abs(S.place.lon - c.lng) < 0.5)
@@ -1766,5 +1780,190 @@ document.querySelectorAll('#rail button').forEach(b => {
 });
 window.CZ_UA = () => JSON.stringify({ level: UA.level, mode: UA.mode, has: !!UA.field,
   times: UA.field ? UA.field.times.length : 0, cmp: UA.cmp ? UA.cmp.rows.length : 0 });
+
+// ============================================================
+// «دراسة الأفق» — the medium-range reading and the three-month tendency.
+// Every sentence is built from a number that was fetched in this session.
+// ============================================================
+(function () {
+  const AR = ['يناير', 'فبراير', 'مارس', 'أبريل', 'ماي', 'يونيو', 'يوليوز', 'غشت', 'شتنبر', 'أكتوبر', 'نونبر', 'دجنبر'];
+  const n0 = v => (v == null || !isFinite(v)) ? '—' : Math.round(v).toString();
+  const n1 = v => (v == null || !isFinite(v)) ? '—' : (Math.round(v * 10) / 10).toFixed(1);
+  const sg = (v, d) => (v == null || !isFinite(v)) ? '—' : (v > 0 ? '+' : '') + (Math.round(v * 10) / 10).toFixed(d == null ? 1 : d);
+  function med(a) { const b = a.filter(v => v != null && isFinite(v)).slice().sort((x, y) => x - y); if (!b.length) return null; const k = (b.length - 1) / 2; return (b[Math.floor(k)] + b[Math.ceil(k)]) / 2; }
+  function pctl(a, p) { const b = a.filter(v => v != null && isFinite(v)).slice().sort((x, y) => x - y); if (!b.length) return null; const k = (b.length - 1) * p, f = Math.floor(k), c = Math.min(b.length - 1, f + 1); return b[f] + (b[c] - b[f]) * (k - f); }
+  async function getJSON(u) {
+    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 18000);
+    try { const r = await fetch(u, { signal: ctl.signal }); if (!r.ok) throw new Error('HTTP ' + r.status); return await r.json(); }
+    finally { clearTimeout(t); }
+  }
+  const CZ = () => window.CZ || {};
+
+  function sheetEl() {
+    let s = document.querySelector('#ana');
+    if (!s) {
+      s = document.createElement('div');
+      s.id = 'ana'; s.className = 'point'; s.setAttribute('aria-hidden', 'true');
+      document.body.appendChild(s);
+    }
+    return s;
+  }
+  function head(where) {
+    return '<div class="pt-h"><b>دراسة الأفق</b><span class="pt-c">' + where + '</span><button class="pt-x">×</button></div>';
+  }
+  function wire(s) { const x = s.querySelector('.pt-x'); if (x) x.onclick = () => { s.classList.remove('on'); s.setAttribute('aria-hidden', 'true'); }; }
+
+  async function run(lat, lon, label, modelKey) {
+    const s = sheetEl();
+    s.classList.add('on'); s.setAttribute('aria-hidden', 'false');
+    const where = label || ('نقطة ' + lat.toFixed(2) + ', ' + lon.toFixed(2));
+    s.innerHTML = head(where) + '<div class="pt-load">كنجيبو 8 نماذج، 51 عضو من ECMWF ENS، و51 عضو من SEAS5…</div>';
+    wire(s);
+
+    const C = CZ(), MODELS = C.MODELS || [], UP = MODELS.map(m => m[2]).filter(Boolean);
+    const modelAr = C.MODEL_AR || {};
+    const la = +lat.toFixed(3), lo = +lon.toFixed(3);
+
+    // the four requests run together: one after another left the sheet on «كنجيبو…»
+    const url = {
+      det: 'https://api.open-meteo.com/v1/forecast?latitude=' + la + '&longitude=' + lo
+        + '&hourly=temperature_2m,pressure_msl&models=' + UP.join(',') + '&forecast_days=15&timezone=UTC',
+      ens: 'https://ensemble-api.open-meteo.com/v1/ensemble?latitude=' + la + '&longitude=' + lo
+        + '&hourly=temperature_2m&models=ecmwf_ifs025&forecast_days=15&timezone=UTC',
+      seas: 'https://seasonal-api.open-meteo.com/v1/seasonal?latitude=' + la + '&longitude=' + lo
+        + '&daily=temperature_2m_mean,precipitation_sum&models=ecmwf_seas5&forecast_days=100&timezone=UTC',
+      norm: 'https://archive-api.open-meteo.com/v1/archive?latitude=' + la + '&longitude=' + lo
+        + '&start_date=1991-01-01&end_date=2020-12-31&daily=temperature_2m_mean,precipitation_sum&models=era5&timezone=UTC',
+    };
+    const got = await Promise.allSettled([getJSON(url.det), getJSON(url.ens), getJSON(url.seas), getJSON(url.norm)]);
+    const val = i => got[i].status === 'fulfilled' ? got[i].value : null;
+    const err = i => got[i].status === 'rejected' ? ((got[i].reason && got[i].reason.message) ? got[i].reason.message : String(got[i].reason)) : null;
+    const det = val(0), detErr = err(0);
+    const ens = val(1), ensErr = err(1);
+    const seas = val(2), seasErr = err(2);
+    const norm = val(3), normErr = err(3);
+
+    const out = [];
+    const when = (C.dmy ? C.dmy(new Date().toISOString().slice(0, 10)) : '') + ' · ' + (C.hm ? C.hm(new Date().toISOString()) : '') + ' UTC';
+
+    // ---------- the 15-day reading ----------
+    let spreadLine = '', agreeLine = '', confLine = '', scenLine = '';
+    if (det && det.hourly && det.hourly.time) {
+      const t = det.hourly.time, pick = d => Math.min(t.length - 1, d * 24);
+      const cols = UP.map(up => det.hourly['temperature_2m_' + up] || null).filter(Boolean);
+      const dayT = d => cols.map(c => c[pick(d)]).filter(v => v != null && isFinite(v));
+      const rows = [1, 3, 5, 8, 10, 12, 15].map(d => { const a = dayT(d); return { d, med: med(a), lo: a.length ? Math.min.apply(null, a) : null, hi: a.length ? Math.max.apply(null, a) : null, n: a.length }; }).filter(r => r.med != null);
+      if (rows.length) {
+        const first = rows[0], last = rows[rows.length - 1];
+        const sp = r => (r.hi != null && r.lo != null) ? r.hi - r.lo : null;
+        const grow = sp(last) != null && sp(first) != null ? sp(last) - sp(first) : null;
+        spreadLine = 'المتوسط بين النماذج عند هاد النقطة كيوصل ' + n1(last.med) + '°م فاليوم ' + last.d
+          + '، والتشتت بينهم ' + n1(sp(last)) + '°م (' + n0(last.lo) + ' حتى ' + n0(last.hi) + '°م)'
+          + (grow == null ? '.' : grow > 1 ? '، وهو أكبر بـ' + n1(grow) + '°م من اليوم ' + first.d + ' — يعني الثقة كتنقص مع الأفق.'
+            : grow < -1 ? '، وهو أصغر بـ' + n1(-grow) + '°م من اليوم ' + first.d + ' — النماذج كتقارب.'
+            : '، وهو بحال اليوم ' + first.d + ' — التشتت ثابت.')
+          + ' النماذج اللي جاوبو: ' + last.n + '.';
+        const near = rows.map(r => { const a = dayT(r.d); return { d: r.d, k: a.filter(v => Math.abs(v - r.med) <= 2).length, n: a.length }; });
+        const n3 = near.find(x => x.d === 3) || near[0], n15 = near[near.length - 1];
+        agreeLine = 'داخل ±2°م من الوسيط: ' + n3.k + ' من ' + n3.n + ' نماذج فاليوم ' + n3.d + '، و' + n15.k + ' من ' + n15.n + ' فاليوم ' + n15.d + '.';
+        const warm = dayT(15).filter(v => v > med(dayT(15)) + 1).length, cool = dayT(15).filter(v => v < med(dayT(15)) - 1).length;
+        scenLine = 'فاليوم ' + last.d + ': ' + warm + ' نماذج أدفأ بـ+1°م من الوسيط، ' + cool + ' أبرد بـ−1°م، و'
+          + (last.n - warm - cool) + ' حول الوسيط. السيناريو الأرجح هو اللي فيه أكبر عدد، ماشي اللي كنختارو.';
+      }
+    }
+    if (ens && ens.hourly && ens.hourly.time) {
+      const t = ens.hourly.time, pick = d => Math.min(t.length - 1, d * 24);
+      const mem = Object.keys(ens.hourly).filter(k => k.indexOf('temperature_2m') === 0).map(k => ens.hourly[k]).filter(Boolean);
+      const at = d => mem.map(c => c[pick(d)]).filter(v => v != null && isFinite(v));
+      const conf = d => { const a = at(d); const m = med(a); if (m == null || !a.length) return null; return { k: a.filter(v => Math.abs(v - m) <= 2).length, n: a.length, med: m }; };
+      const c1 = conf(1), c8 = conf(8), c15 = conf(15);
+      if (c1 && c15) {
+        confLine = 'نسبة الاتفاق بين أعضاء المجموعة (ECMWF ENS، ' + c1.n + ' عضو) على درجة داخل ±2°م من وسيطهم: '
+          + Math.round(c1.k / c1.n * 100) + '% فاليوم 1'
+          + (c8 ? '، ' + Math.round(c8.k / c8.n * 100) + '% فاليوم 8' : '')
+          + '، ' + Math.round(c15.k / c15.n * 100) + '% فاليوم 15. النسبة كتقيس اتفاق الأعضاء على درجة اليوم، ماشي دقة مضمونة.';
+      }
+    }
+
+    out.push(head(where));
+    out.push('<div class="pt-when">' + when + ' · النقطة ' + Math.abs(la) + '°' + (la >= 0 ? 'N' : 'S') + ' ' + Math.abs(lo) + '°' + (lo >= 0 ? 'E' : 'W') + '</div>');
+    out.push('<div class="pt-big"><b>الأفق المتوسط: 15 يوم</b><span>درجة الحرارة عند هاد النقطة</span></div>');
+    if (detErr) out.push('<div class="ua-note">ما قدرناش نجيبو النماذج (' + detErr + ')، فما كنكتبوش قراءة.</div>');
+    else {
+      if (spreadLine) out.push('<p class="an-p">' + spreadLine + '</p>');
+      if (agreeLine) out.push('<p class="an-p">' + agreeLine + '</p>');
+      if (confLine) out.push('<p class="an-p">' + confLine + '</p>');
+      else if (ensErr) out.push('<p class="an-p">ما توفراتش أعضاء المجموعة (' + ensErr + ')، فما كنعطيوش نسبة ثقة.</p>');
+      if (scenLine) out.push('<p class="an-p">' + scenLine + '</p>');
+    }
+
+    // ---------- the three months ----------
+    out.push('<div class="pt-big"><b>التلاتة شهور</b><span>اتجاه شهري مقابل معدل 1991-2020</span></div>');
+    if (seasErr || !seas || !seas.daily) out.push('<div class="ua-note">ما قدرناش نجيبو SEAS5 (' + (seasErr || 'بلا معطيات') + ').</div>');
+    else {
+      const dt = seas.daily.time;
+      const memT = Object.keys(seas.daily).filter(k => k.indexOf('temperature_2m_mean_member') === 0).map(k => seas.daily[k]);
+      const memP = Object.keys(seas.daily).filter(k => k.indexOf('precipitation_sum_member') === 0).map(k => seas.daily[k]);
+      const ctlT = seas.daily.temperature_2m_mean, ctlP = seas.daily.precipitation_sum;
+      // monthly normals from ERA5 1991-2020
+      const normals = {};
+      if (norm && norm.daily && norm.daily.time) {
+        const nt = norm.daily.time, nT = norm.daily.temperature_2m_mean, nP = norm.daily.precipitation_sum;
+        for (let i = 0; i < nt.length; i++) {
+          const m = nt[i].slice(5, 7);
+          if (!normals[m]) normals[m] = { t: [], p: 0, days: 0 };
+          if (nT[i] != null) { normals[m].t.push(nT[i]); }
+          if (nP[i] != null) normals[m].p += nP[i];
+          normals[m].days++;
+        }
+      }
+      const months = {};
+      for (let i = 0; i < dt.length; i++) {
+        const m = dt[i].slice(0, 7);
+        if (!months[m]) months[m] = { t: [], p: 0, i: [] };
+        months[m].i.push(i);
+      }
+      const list = Object.keys(months).sort().slice(0, 3);
+      if (!list.length) out.push('<div class="ua-note">SEAS5 رجع بلا أيام.</div>');
+      else {
+        out.push('<table class="ua-t"><thead><tr><th>الشهر</th><th>درجة</th><th>المعدل</th><th>الفرق</th><th>فوق المعدل</th><th>مطر (مم)</th></tr></thead><tbody>');
+        for (const m of list) {
+          const idx = months[m].i;
+          const tmean = med(idx.map(i => ctlT[i]));
+          const psum = idx.reduce((a, i) => a + (ctlP[i] || 0), 0);
+          const nm = normals[m.slice(5, 7)];
+          const nT = nm && nm.t.length ? nm.t.reduce((a, b) => a + b, 0) / nm.t.length : null;
+          const nP = nm ? nm.p / (nm.days / 30.4) : null;
+          // share of members above the normal: the honest confidence for this month
+          let share = null, nMem = 0;
+          if (nT != null && memT.length) {
+            const per = memT.map(c => med(idx.map(i => c[i]))).filter(v => v != null);
+            nMem = per.length;
+            if (nMem) share = Math.round(per.filter(v => v > nT).length / nMem * 100);
+          }
+          out.push('<tr><td>' + AR[Number(m.slice(5, 7)) - 1] + ' ' + m.slice(2, 4) + '</td>'
+            + '<td dir="ltr">' + n1(tmean) + '°</td>'
+            + '<td dir="ltr">' + n1(nT) + '°</td>'
+            + '<td dir="ltr" class="' + (tmean != null && nT != null ? (tmean > nT ? 'pos' : 'neg') : '') + '">' + (tmean != null && nT != null ? sg(tmean - nT) : '—') + '</td>'
+            + '<td dir="ltr">' + (share == null ? '—' : share + '% (' + nMem + ')') + '</td>'
+            + '<td dir="ltr">' + n0(psum) + (nP ? ' / ' + n0(nP) : '') + '</td></tr>');
+        }
+        out.push('</tbody></table>');
+        out.push('<p class="an-p">الدرجة والمطر من SEAS5 (51 عضو). «فوق المعدل» = حصة الأعضاء اللي شهريتهم أعلى من معدل 1991-2020 من ERA5 فهاد النقطة، والعدد بين قوسين هو عدد الأعضاء اللي حسبناهم. المطر: مجموع SEAS5 / معدل الشهر.</p>');
+        if (normErr) out.push('<p class="an-p">ما توفرش معدل 1991-2020 (' + normErr + ')، فالفرق والعمود «فوق المعدل» بلا قيمة.</p>');
+      }
+    }
+    out.push('<p class="an-p" style="opacity:.75">المصادر: Open-Meteo forecast (8 نماذج) · ECMWF ENS (51 عضو) · ECMWF SEAS5 (51 عضو) · ERA5 معدل 1991-2020. كل رقم فهاد الصفحة محسوب من هاد الطلبات، وما كاين حتى رقم مقدّر.</p>');
+
+    s.innerHTML = out.join('');
+    wire(s);
+    s.scrollTop = 0;
+  }
+
+  window.openAna = (lat, lon, label, modelKey) => { run(lat, lon, label, modelKey).catch(e => {
+    const s = sheetEl(); s.classList.add('on');
+    s.innerHTML = head('خطأ') + '<div class="pt-load">تعذر: ' + (e && e.message ? e.message : e) + '</div>'; wire(s);
+  }); };
+})();
 
 })();
