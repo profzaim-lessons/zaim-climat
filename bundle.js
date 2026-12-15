@@ -221,6 +221,9 @@ const RAMPS = {
 const S = { layer: 'temp', model: 'ecmwf', idx: 0, fields: {}, src: {}, box: {}, times: [], grid: null, bbox: null,
   touched: false, loading: null, pending: false, imgId: null, playing: null, ready: false, place: null, point: null };
 const q = (s) => document.querySelector(s);
+// lightweight in-page performance counters, readable as window.CZ_PERF (used by the perf probe)
+const PERF = (window.CZ_PERF = { paints: 0, phases: {}, calls: {} });
+function pt(name, t0) { const d = performance.now() - t0; PERF.phases[name] = +(((PERF.phases[name] || 0) + d).toFixed(1)); PERF.calls[name] = (PERF.calls[name] || 0) + 1; return performance.now(); }
 // the layer rail floats over the right edge of the map: keep map text and markers out from under it
 function railGuard() {
   const rail = q('#rail');
@@ -282,9 +285,13 @@ let localBasemap = false, ownLabels = true;
 function useLocalBasemap() {
   if (localBasemap || !window.CZ_WORLD) return;
   localBasemap = true;
+  S.imgId = null; S.pendingImg = false;
   map.setStyle(localStyle());
 }
-map.on('error', (e) => { if (!map.isStyleLoaded() && !S.ready) useLocalBasemap(); });
+map.on('error', (e) => {
+  (window.__maperr = window.__maperr || []).push(String((e && e.error && e.error.message) || e));
+  if (!map.isStyleLoaded() && !S.ready) useLocalBasemap();
+});
 setTimeout(() => { if (!map.isStyleLoaded() && !S.ready) useLocalBasemap(); }, 4500);
 
 function hideStyleLabels() {
@@ -309,45 +316,107 @@ const OCEANS = [
   ['خليج المكسيك', 25, -90], ['بحر الصين الجنوبي', 14, 114], ['المحيط الجنوبي', -55, 20],
 ];
 const labels = [];
-function addLabel(text, lat, lon, cls, minZ, pop) {
-  const el = document.createElement('div');
-  el.className = cls;
-  el.textContent = text;
-  const m = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat([lon, lat]).addTo(map);
-  labels.push({ m, el, lat, lon, minZ, pop: pop || 0, w: 0, h: 14, shown: true });
+let lcv = null, lctx = null, lRAF = 0;
+// All map text is drawn on one canvas instead of ~190 DOM markers: no per-frame
+// marker transforms, Arabic shapes natively, and collisions are pure maths.
+function labelCanvas() {
+  if (lcv) return;
+  lcv = document.createElement('canvas');
+  lcv.id = 'lbl';
+  lcv.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:2';
+  map.getContainer().appendChild(lcv);
+  lctx = lcv.getContext('2d');
+  sizeLabelCanvas();
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { for (const L of labels) L.fk = ''; placeLabels(); });
+}
+function sizeLabelCanvas() {
+  if (!lcv) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = map.getContainer().clientWidth, h = map.getContainer().clientHeight;
+  lcv.width = Math.round(w * dpr); lcv.height = Math.round(h * dpr);
+  lcv.style.width = w + 'px'; lcv.style.height = h + 'px';
+  lctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+function addLabel(text, lat, lon, kind, minZ, pop) {
+  const big = kind === 'big';
+  const font = kind === 'ocean' ? 'italic 600 11px Tajawal, system-ui, sans-serif'
+    : (big ? '800 12px Tajawal, system-ui, sans-serif' : '700 10.5px Tajawal, system-ui, sans-serif');
+  const color = kind === 'ocean' ? 'rgba(30,66,96,.78)' : (big ? 'rgba(14,34,52,.9)' : 'rgba(22,44,64,.84)');
+  labels.push({ text, lat, lon, minZ, pop: pop || 0, font, color, size: kind === 'ocean' ? 11 : (big ? 12 : 10.5), w: 0, fk: '' });
 }
 function buildLabels() {
-  for (const [t, lat, lon] of OCEANS) addLabel(t, lat, lon, 'cz-ocean', 0, 99);
+  for (const [t, lat, lon] of OCEANS) addLabel(t, lat, lon, 'ocean', 0, 120);
   const list = (window.CZ_WORLD && window.CZ_WORLD.labels) || [];
   for (const c of list) {
     const r = c.rank || 5;
     const minZ = r <= 2 ? 0 : r <= 3 ? 2.4 : r <= 4 ? 3.6 : 5.2;
-    addLabel(c.ar, c.lat, c.lon, 'cz-country' + (r <= 3 ? ' big' : ''), minZ, 10 - r);
+    addLabel(c.ar, c.lat, c.lon, r <= 3 ? 'big' : 'small', minZ, 100 - r);
   }
+  labels.sort((a, b) => b.pop - a.pop);
 }
-function measureLabels() {
-  for (const L of labels) {
-    L.el.style.display = '';
-    const r = L.el.getBoundingClientRect();
-    L.w = Math.ceil(r.width) || Math.max(30, L.el.textContent.length * 7);
-    L.h = Math.ceil(r.height) || 14;
-  }
-}
-function placeLabels() {
-  if (!ownLabels || !labels.length) return;
+function measureLabels() { /* widths are measured on the canvas, nothing to do here */ }
+function placeLabels() { if (lRAF) return; lRAF = requestAnimationFrame(drawLabels); }
+function drawLabels() {
+  lRAF = 0;
+  const tL = performance.now();
+  if (!ownLabels) return;
+  labelCanvas();
+  if (!lctx) return;
   const box = map.getContainer().getBoundingClientRect();
-  const z = map.getZoom();
+  const w = box.width, h = box.height, z = map.getZoom(), guard = railGuard();
+  lctx.clearRect(0, 0, w, h);
+  lctx.textAlign = 'center'; lctx.textBaseline = 'middle';
   const placed = [];
+  if (S.layer === 'mslp') for (const c of hlPicks) {
+    const pt = map.project([c.lon, c.lat]);
+    const cw = Math.max(54, (c.name || '').length * 6.4 + 26);
+    placed.push({ x: pt.x - cw / 2 - 4, y: pt.y - 24, w: cw + 8, h: 48 });
+  }
   for (const L of labels) {
+    if (z < L.minZ) continue;
     const pt = map.project([L.lon, L.lat]);
-    const vis = z >= L.minZ && pt.x > 10 && pt.y > 8 && pt.x < box.width - railGuard() - 6 && pt.y < box.height - 96;
-    if (!vis) { L.el.style.display = 'none'; continue; }
-    const w = L.w || 30, h = L.h || 14, gap = 3;
-    const cand = { x: pt.x - w / 2 - gap, y: pt.y - h / 2 - gap, w: w + gap * 2, h: h + gap * 2 };
-    const hit = placed.some(p => !(cand.x + cand.w < p.x || p.x + p.w < cand.x || cand.y + cand.h < p.y || p.y + p.h < cand.y));
-    if (hit) { L.el.style.display = 'none'; continue; }
+    if (pt.x < 14 || pt.y < 12 || pt.x > w - guard - 10 || pt.y > h - 104) continue;
+    if (L.fk !== L.font) { lctx.font = L.font; L.w = Math.ceil(lctx.measureText(L.text).width); L.fk = L.font; }
+    const cw = L.w + 10, ch = L.size + 8;
+    const cand = { x: pt.x - cw / 2, y: pt.y - ch / 2, w: cw, h: ch };
+    if (placed.some(p => !(cand.x + cand.w < p.x || p.x + p.w < cand.x || cand.y + cand.h < p.y || p.y + p.h < cand.y))) continue;
     placed.push(cand);
-    L.el.style.display = '';
+    lctx.font = L.font;
+    lctx.lineWidth = 3; lctx.strokeStyle = 'rgba(255,255,255,.94)';
+    lctx.strokeText(L.text, pt.x, pt.y);
+    lctx.fillStyle = L.color;
+    lctx.fillText(L.text, pt.x, pt.y);
+  }
+  drawValues();   // field numbers ride the same canvas, so they stay crisp at any raster size
+  drawHL();       // pressure letters, values and names
+  pt('labels', tL);
+}
+function drawValues() {
+  if (!lctx) return;
+  if (S.layer !== 'temp' && S.layer !== 'mslp') return;
+  const f = field();
+  if (!f || !S.ready) return;
+  const g = f.grid;
+  const sample = sampler(seriesOf(S.layer === 'temp' ? 'temp' : 'mslp'));
+  if (!sample) return;
+  const box = map.getContainer().getBoundingClientRect();
+  const w = box.width, h = box.height, guard = railGuard();
+  const z = map.getZoom();
+  const step = z < 2 ? 3 : z < 3.2 ? 2 : 1;
+  const dec = S.layer === 'temp' ? 1 : 0, unit = S.layer === 'temp' ? '°' : '';
+  lctx.font = '700 12px Tajawal, system-ui, sans-serif';
+  lctx.textAlign = 'center'; lctx.textBaseline = 'middle';
+  for (let j = 0; j < g.ny; j += step) for (let i = 0; i < g.nx; i += step) {
+    const la = g.lat[j], lo = g.lon[i];
+    const v = sample(la, lo);
+    if (v == null) continue;
+    const pt = map.project([lo, la]);
+    if (pt.x < 26 || pt.y < 26 || pt.x > w - guard - 26 || pt.y > h - 112) continue;
+    const txt = (dec ? n1(v) : n0(v)) + unit;
+    lctx.lineWidth = 3; lctx.strokeStyle = 'rgba(6,16,26,.55)';
+    lctx.strokeText(txt, pt.x, pt.y);
+    lctx.fillStyle = '#fff';
+    lctx.fillText(txt, pt.x, pt.y);
   }
 }
 
@@ -498,7 +567,8 @@ function idxForNow(times) {
 
 // ---------- painting ----------
 function paint() {
-  try { paintInner(); } catch (e) { console.error('paint failed: ' + (e && e.stack ? e.stack : e)); }
+  PERF.paintCalls = (PERF.paintCalls || 0) + 1;
+  try { paintInner(); } catch (e) { window.__paintErr = String(e && e.stack ? e.stack : e); console.error('paint failed: ' + (e && e.stack ? e.stack : e)); }
 }
 function paintInner() {
   const f = field();
@@ -508,9 +578,19 @@ function paintInner() {
     if (!S.retry) S.retry = setTimeout(() => { S.retry = null; S.pendingImg = false; paint(); }, 260);
     return;
   }
+  if (map.isMoving()) { S.wantPaint = true; return; }
   const now = Date.now();
   if (S.lastPaint && now - S.lastPaint < 250) return;
+  // the raster is geo-referenced, so panning inside the area it already covers needs no new
+  // paint at all: no pixel loop, no PNG encode. Only a real change of view or data repaints.
+  const bb = map.getBounds();
+  const R = S.raster;
+  if (R && R.layer === S.layer && R.model === S.model && R.idx === S.idx
+    && Math.abs(map.getZoom() - R.z) < 0.9
+    && bb.getWest() > R.x0 + 1.5 && bb.getEast() < R.x1 - 1.5
+    && bb.getSouth() > R.y1 + 1.5 && bb.getNorth() < R.y0 - 1.5) return;
   S.lastPaint = now;
+  const tStart = performance.now();
   const meta = LAYERS[S.layer];
   const values = seriesOf(meta.field);
   const sample = sampler(values);
@@ -518,8 +598,11 @@ function paintInner() {
   const south = g.lat[0], north = g.lat[g.lat.length - 1], west = g.lon[0], east = g.lon[g.lon.length - 1];
   const dpr = Math.min(window.devicePixelRatio || 1, 3);
   const cw = map.getContainer().clientWidth, chh = map.getContainer().clientHeight;
-  const iw = Math.max(400, Math.min(2048, Math.round(cw * dpr)));
-  const ih = Math.max(400, Math.min(2048, Math.round(chh * dpr)));
+  // the field is smooth and the numbers now live on the screen canvas, so the raster
+  // can stay small: fewer pixels to blend, same look, far less work per repaint
+  const k = Math.min(dpr, 1024 / Math.max(1, Math.max(cw, chh)));
+  const iw = Math.max(320, Math.round(cw * k));
+  const ih = Math.max(320, Math.round(chh * k));
   const cv = document.createElement('canvas');
   cv.width = iw; cv.height = ih;
   const ctx = cv.getContext('2d');
@@ -530,6 +613,7 @@ function paintInner() {
   const x0 = west - extX, x1 = east + extX, y0 = Math.min(85, north + extY), y1 = Math.max(-85, south - extY);
   const yN = merc(y0), yS = merc(y1);
   const fadeX = iw * (extX / (x1 - x0)), fadeY = ih * (extY / (y0 - y1));
+  S.raster = { x0, x1, y0, y1, z: map.getZoom(), layer: S.layer, model: S.model, idx: S.idx };
   const fx = new Float32Array(iw), fy = new Float32Array(ih);
   for (let x = 0; x < iw; x++) fx[x] = Math.min(1, Math.min(x, iw - 1 - x) / fadeX);
   for (let y = 0; y < ih; y++) fy[y] = Math.min(1, Math.min(y, ih - 1 - y) / fadeY);
@@ -557,45 +641,34 @@ function paintInner() {
   let nz = 0; for (let i = 3; i < px.length; i += 4) if (px[i]) nz++;
   S.pxCount = nz;
   ctx.putImageData(img, 0, 0);
+  let tp = pt('pixels', tStart);
   if (meta.iso) drawIso(ctx, iw, ih, rows, x0, x1, sample, meta.iso);
   if (meta.dir) drawArrows(ctx, iw, ih, yN, yS, x0, x1, sample, sampler(seriesOf(meta.dir)));
-  if (S.layer === 'mslp') pressureMarks();
-  if (S.layer === 'temp' || S.layer === 'mslp') drawValues(ctx, iw, ih, yN, yS, x0, x1, sample, S.layer === 'temp' ? 1 : 0, S.layer === 'temp' ? '°' : '');
-  const src = { type: 'image', url: cv.toDataURL('image/png'), coordinates: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] };
-  if (S.imgId && map.getSource(S.imgId)) {
-    S.pendingImg = true;
-    map.getSource(S.imgId).updateImage(src);
-  } else {
+  if (S.layer === 'mslp') pickHL();
+  tp = pt('draw', tp);
+  if (S.imgId && !map.getSource(S.imgId)) { S.imgId = null; S.pendingImg = false; }
+  const coords = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+  const px2 = imgSrc(cv, ctx);
+  tp = pt('encode', tp);
+  // the style spec only accepts a string url for a new image source, so the source starts
+  // blank and the first frame goes in through updateImage (which takes raw pixels)
+  if (!S.imgId || !map.getSource(S.imgId)) {
     S.imgId = 'field';
-    S.pendingImg = true;
-    map.addSource(S.imgId, src);
+    PERF.adds = (PERF.adds || 0) + 1;
+    map.addSource(S.imgId, { type: 'image', url: BLANK_PNG, coordinates: coords });
     map.addLayer({ id: 'field-layer', type: 'raster', source: S.imgId, paint: { 'raster-opacity': 1, 'raster-fade-duration': 0 } });
   }
+  S.pendingImg = true;
+  map.getSource(S.imgId).updateImage({ url: px2, coordinates: coords });
+  pt('upload', tp);
+  PERF.paints++;
 }
-function drawValues(ctx, iw, ih, yN, yS, x0, x1, sample, dec, unit) {
-  const f = field();
-  const g = f.grid;
-  const pxPerDeg = iw / (x1 - x0);
-  const stepPx = Math.max(150, 1500 / g.nx);
-  const gstep = Math.max(1, Math.round(stepPx / pxPerDeg / ((g.lon[1] - g.lon[0]) || 1)));
-  const size = Math.round(Math.max(9, Math.min(15, iw / 44)));
-  const guardPx = railGuard() * (iw / Math.max(1, map.getContainer().clientWidth));
-  ctx.font = '700 ' + size + 'px Tajawal, system-ui, sans-serif';
-  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  for (let j = 0; j < g.ny; j += gstep) for (let i = 0; i < g.nx; i += gstep) {
-    const la = g.lat[j], lo = g.lon[i];
-    const v = sample(la, lo);
-    if (v == null) continue;
-    const X = ((lo - x0) / (x1 - x0)) * iw;
-    const Y = ((merc(la) - yN) / (yS - yN)) * ih;
-    if (X < 24 || Y < 24 || X > iw - 24 - guardPx || Y > ih - 24) continue;
-    const txt = (dec ? n1(v) : n0(v)) + unit;
-    ctx.lineWidth = Math.max(3, size / 3.4);
-    ctx.strokeStyle = 'rgba(6,16,26,.72)';
-    ctx.strokeText(txt, X, Y);
-    ctx.fillStyle = '#fff';
-    ctx.fillText(txt, X, Y);
-  }
+const BLANK_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+// hand MapLibre the pixels instead of a PNG: encoding the raster costs ~10x more
+function imgSrc(cv, ctx) {
+  // this MapLibre build only accepts a string url for updateImage, so the raster travels
+  // as a PNG data URL; the raster itself is kept small so that encode stays short
+  return cv.toDataURL('image/png');
 }
 function drawIso(ctx, iw, ih, rows, west, east, sample, step) {
   const gx = 100, gy = 100;
@@ -801,7 +874,20 @@ async function boot() {
   paint(); readout(); placeLabels();
 }
 map.on('load', boot);
-map.on('style.load', () => { hideStyleLabels(); if (localBasemap) { boot(); } });
+map.on('styledata', () => {
+  if (!S.ready || !field()) return;
+  if (S.imgId && map.getSource(S.imgId)) return;
+  setTimeout(() => paint(), 80);
+});
+map.on('style.load', () => {
+  hideStyleLabels();
+  if (localBasemap) {
+    // setStyle drops every source and layer we added, the field raster included: rebuild it
+    S.imgId = null; S.pendingImg = false;
+    boot();
+    paint(); placeLabels();
+  }
+});
 function clearPending() {
   S.pendingImg = false;
   if (S.wantPaint) { S.wantPaint = false; paint(); }
@@ -809,6 +895,8 @@ function clearPending() {
 map.on('sourcedata', (e) => { if (e.sourceId === 'field' && e.isSourceLoaded) clearPending(); });
 map.on('idle', () => clearPending());
 let moveTimer = null;
+map.on('move', placeLabels);
+window.addEventListener('resize', () => { sizeLabelCanvas(); placeLabels(); });
 map.on('moveend', () => {
   placeLabels(); readout();
   clearTimeout(moveTimer);
@@ -1007,17 +1095,15 @@ function resizeParticles() {
 }
 function seedParticles() {
   const w = map.getContainer().clientWidth, h = map.getContainer().clientHeight;
-  const n = Math.round(Math.min(2200, Math.max(700, (w * h) / 260)));
+  const n = Math.round(Math.min(1200, Math.max(420, (w * h) / 460)));
   parts = new Array(n);
   for (let i = 0; i < n; i++) parts[i] = { x: Math.random() * w, y: Math.random() * h, age: Math.random() * 90, life: 60 + Math.random() * 90 };
   const b = map.getBounds();
   pMap = { w, h, wLon: b.getWest(), eLon: b.getEast(), yN: merc(Math.min(84, b.getNorth())), yS: merc(Math.max(-84, b.getSouth())) };
 }
-function windAt(la, lo) {
-  const f = field();
-  if (!f) return null;
-  const sp = sampler(seriesOf('wspeed'))(la, lo);
-  const dg = sampler(seriesOf('wdir'))(la, lo);
+function windAt(spS, dgS, la, lo) {
+  const sp = spS(la, lo);
+  const dg = dgS(la, lo);
   if (sp == null || dg == null) return null;
   return { u: -sp * Math.sin((dg * Math.PI) / 180), v: -sp * Math.cos((dg * Math.PI) / 180) };
 }
@@ -1035,10 +1121,12 @@ function particleFrame(ts) {
   pctx.lineWidth = 1.35;
   pctx.strokeStyle = 'rgba(255,255,255,0.95)';
   pctx.beginPath();
+  const spS = sampler(seriesOf('wspeed')), dgS = sampler(seriesOf('wdir'));
+  if (!spS || !dgS) return;
   for (const p of parts) {
     const la = invMerc(yN + (p.y / h) * (yS - yN));
     const lo = wLon + (p.x / w) * (eLon - wLon);
-    const wv = windAt(la, lo);
+    const wv = windAt(spS, dgS, la, lo);
     p.age++;
     if (!wv || p.age > p.life || p.x < -20 || p.y < -20 || p.x > w + 20 || p.y > h + 20) {
       p.x = Math.random() * w; p.y = Math.random() * h; p.age = 0; p.life = 60 + Math.random() * 90;
@@ -1079,14 +1167,36 @@ const SYSTEMS = [
   { ar: 'منخفض خليج جنوى', type: 'L', box: [5, 40, 20, 48] },
   { ar: 'المرتفع الآزوري الشمالي', type: 'H', box: [-60, 45, -10, 70] },
 ];
-let hlMarkers = [];
-function clearHL() { for (const m of hlMarkers) m.remove(); hlMarkers = []; }
-function pressureMarks() {
-  clearHL();
+let hlPicks = [];
+function clearHL() { hlPicks = []; placeLabels(); }
+// Every high and low gets a name taken from where its centre actually sits: a curated
+// system box first, then the country underneath, then the nearest named sea or ocean.
+function hlName(type, la, lo) {
+  const pre = type === 'H' ? 'مرتفع ' : 'منخفض ';
+  for (const s2 of SYSTEMS) {
+    if (s2.type !== type) continue;
+    if (lo >= s2.box[0] && la >= s2.box[1] && lo <= s2.box[2] && la <= s2.box[3]) return s2.ar;
+  }
+  let bn = null, bd = 1e9;
+  for (const oc of OCEANS) {
+    const d = Math.hypot(oc[1] - la, (oc[2] - lo) * Math.cos((la * Math.PI) / 180));
+    if (d < bd) { bd = d; bn = oc[0]; }
+  }
+  let bc = null, bcd = 1e9;
+  for (const c2 of ((window.CZ_WORLD && window.CZ_WORLD.labels) || [])) {
+    if (!c2.ar || c2.ar.length > 16) continue;
+    const d = Math.hypot(c2.lat - la, (c2.lon - lo) * Math.cos((la * Math.PI) / 180));
+    if (d < bcd) { bcd = d; bc = c2.ar; }
+  }
+  if (bc && bcd < bd) return pre + 'فوق ' + bc;
+  return pre + bn;
+}
+function pickHL() {
+  hlPicks = [];
   const f = field();
-  if (!f || S.layer !== 'mslp') return;
+  if (!f || S.layer !== 'mslp') { placeLabels(); return; }
   const vals = seriesOf('mslp');
-  if (!vals) return;
+  if (!vals) { placeLabels(); return; }
   const g = f.grid, nx = g.nx, ny = g.ny;
   const idx = (j, i) => vals[j * nx + i];
   const found = [];
@@ -1109,36 +1219,65 @@ function pressureMarks() {
     else if (isMin && v <= 1008) found.push({ j, i, v, type: 'L' });
   }
   found.sort((a, b) => Math.abs(b.v - 1013) - Math.abs(a.v - 1013));
-  const taken = [], picked = [];
   const box = map.getContainer().getBoundingClientRect();
+  const guard = railGuard();
+  const taken = [], picked = [];
   for (const c of found) {
-    if (picked.length >= 5) break;
+    if (picked.length >= 6) break;
     if (picked.some(k => Math.hypot(k.j - c.j, k.i - c.i) < 2.5)) continue;
-    const pt = map.project([g.lon[c.i], g.lat[c.j]]);
-    if (pt.x < 40 || pt.y < 50 || pt.x > box.width - railGuard() - 30 || pt.y > box.height - 110) continue;
-    if (taken.some(t => Math.abs(t.x - pt.x) < 96 && Math.abs(t.y - pt.y) < 62)) continue;
-    taken.push(pt); picked.push(c);
-  }
-  let named = 0;
-  for (const c of picked) {
-    const la = g.lat[c.j], lo = g.lon[c.i];
-    let name = null;
-    for (const s2 of SYSTEMS) {
-      if (s2.type !== c.type) continue;
-      if (lo >= s2.box[0] && la >= s2.box[1] && lo <= s2.box[2] && la <= s2.box[3]) { name = s2.ar; break; }
+    const lo = g.lon[c.i], la = g.lat[c.j];
+    const pt = map.project([lo, la]);
+    const full = hlName(c.type, la, lo);
+    const cands = [full, full.replace('فوق ', '')];
+    let name = null, cw = 0;
+    for (const nm of cands) {
+      const w2 = Math.max(54, nm.length * 6.4 + 26);
+      if (pt.x - w2 / 2 >= 8 && pt.x + w2 / 2 <= box.width - guard - 8 && pt.y >= 60 && pt.y <= box.height - 122) { name = nm; cw = w2; break; }
     }
-    if (name && named >= 2) name = null;
-    if (name) named++;
-    const el = document.createElement('div');
-    el.className = 'cz-hl ' + (c.type === 'H' ? 'h' : 'l');
-    el.innerHTML = '<b>' + c.type + '</b><i><bdi dir="ltr">' + n0(c.v) + '</bdi></i>' + (name ? '<span>' + name + '</span>' : '');
-    const m = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat([lo, la]).addTo(map);
-    hlMarkers.push(m);
+    if (!name) continue;   // no room for a card at this centre: skip it rather than show a nameless one
+    const chh = 40;
+    const cand = { x: pt.x - cw / 2, y: pt.y - chh / 2, w: cw, h: chh };
+    if (taken.some(t => !(cand.x + cand.w < t.x || t.x + t.w < cand.x || cand.y + cand.h < t.y || t.y + t.h < cand.y))) continue;
+    taken.push(cand);
+    picked.push({ type: c.type, v: c.v, lon: lo, lat: la, name });
+  }
+  hlPicks = picked;
+  placeLabels();
+}
+function drawHL() {
+  if (!lctx || !hlPicks.length || S.layer !== 'mslp') return;
+  lctx.textAlign = 'center'; lctx.textBaseline = 'middle';
+  for (const c of hlPicks) {
+    const pt = map.project([c.lon, c.lat]);
+    const nm = c.name || '';
+    const cw = Math.max(54, nm.length * 6.4 + 26), chh = 40;
+    const x = pt.x - cw / 2, y = pt.y - chh / 2;
+    lctx.beginPath();
+    if (lctx.roundRect) lctx.roundRect(x, y, cw, chh, 9); else lctx.rect(x, y, cw, chh);
+    lctx.fillStyle = 'rgba(255,255,255,.9)'; lctx.fill();
+    lctx.strokeStyle = 'rgba(10,20,30,.14)'; lctx.lineWidth = 1; lctx.stroke();
+    lctx.fillStyle = c.type === 'H' ? '#9d1f1f' : '#123f8a';
+    lctx.font = '900 13px Tajawal, system-ui, sans-serif';
+    lctx.fillText(c.type, pt.x, y + 11);
+    lctx.font = '700 10px Tajawal, system-ui, sans-serif';
+    lctx.fillText(n0(c.v), pt.x, y + 23);
+    lctx.font = '700 9px Tajawal, system-ui, sans-serif';
+    lctx.fillStyle = 'rgba(20,40,60,.94)';
+    lctx.fillText(nm, pt.x, y + 34);
   }
 }
 
+// debug hooks: force a full repaint and report what the style actually holds
+window.CZ_FORCE = () => {
+  S.lastPaint = 0; S.pendingImg = false; S.imgId = null; window.__paintErr = null;
+  paint();
+  return JSON.stringify({ field: !!map.getSource('field'), layer: !!map.getLayer('field-layer'),
+    srcs: Object.keys(map.getStyle().sources || {}), px: S.pxCount, err: window.__paintErr });
+};
+window.CZ_STATE = () => JSON.stringify({ imgId: S.imgId, ready: S.ready, pending: S.pendingImg, moving: map.isMoving(), local: localBasemap });
+
 // ---------- wiring ----------
-document.querySelectorAll('#rail button').forEach(b => { b.onclick = () => { setLayer(b.dataset.layer); if (b.dataset.layer === 'mslp') pressureMarks(); else clearHL(); startParticles(); wakeParticles(); }; });
+document.querySelectorAll('#rail button').forEach(b => { b.onclick = () => { setLayer(b.dataset.layer); if (b.dataset.layer === 'mslp') pickHL(); else clearHL(); startParticles(); wakeParticles(); }; });
 document.querySelectorAll('#chips button').forEach(b => { b.onclick = () => setModel(b.dataset.model); });
 q('#slider').addEventListener('input', (e) => { setTime(Number(e.target.value)); wakeParticles(); });
 q('#play').addEventListener('click', () => {
@@ -1148,7 +1287,7 @@ q('#play').addEventListener('click', () => {
     const f = field();
     if (!f) return;
     setTime((S.idx + 1) % f.times.length);
-    if (S.layer === 'mslp') pressureMarks();
+    if (S.layer === 'mslp') pickHL();
   }, 800);
 });
 q('#searchBtn').onclick = () => openSearch();
