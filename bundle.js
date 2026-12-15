@@ -208,7 +208,7 @@ const LAYERS = {
   mslp:  { field: 'mslp',   dir: null,     unit: 'هكتوباسكال', scale: 1,   alpha: 0.62, iso: 4,    floor: null, dec: 0,
            ar: 'الضغط عند سطح البحر', read: 'الخطوط كل 4 هكتوباسكال. الأزرق منخفض ويجذب الجبهات، والأحمر مرتفع يصدّها.' },
   ua:    { field: 'ua',     dir: null,     unit: 'م',     scale: 1,   alpha: 0.62, iso: 60,   floor: null, dec: 0,
-           ar: 'ارتفاع 500 هكتوباسكال', read: 'خطوط الارتفاع كل 60 متر. الأزرق منخفض (أخدود) والأحمر مرتفع (سلسلة).' },
+           ar: 'ارتفاع 500 هكتوباسكال', read: 'خطوط الارتفاع كل 60 متر. الأزرق منخفض (أخدود) والأحمر مرتفع (حيد).' },
   uaanom:{ field: 'anom',   dir: null,     unit: 'م',     scale: 1,   alpha: 0.66, iso: 60,   floor: null, dec: 0,
            ar: 'انحراف 500 هكتوباسكال عن معدل 1991-2020', read: 'الأزرق تحت المعدل والأحمر فوق المعدل. الخطوط هي الارتفاع المطلق كل 60 متر.', ref: '' },
   cloud: { field: 'cloud',  dir: null,     unit: '%',     scale: 1,   alpha: 0.80, iso: null, floor: 8,    dec: 0,
@@ -1550,6 +1550,40 @@ async function uaStability(level, rows) {
   return out;
 }
 
+// ---- ensemble members at the map centre: the only place a probability comes from ----
+const ENS_MODELS = [['ecmwf_ifs025', 'ECMWF ENS']];
+async function fetchEnsAt(level, la, lo, timeStr) {
+  const vname = 'geopotential_height_' + level + 'hPa';
+  const out = { members: [], groups: [], err: null };
+  const jobs = ENS_MODELS.map(async (mm) => {
+    const url = 'https://ensemble-api.open-meteo.com/v1/ensemble?latitude=' + la + '&longitude=' + lo
+      + '&hourly=' + vname + '&models=' + mm[0] + '&forecast_days=16&timezone=UTC';
+    const r = await fetchT(url, { cache: 'no-store' }, 18000);
+    if (!r.ok) throw new Error(mm[1] + ' ' + r.status);
+    const j = await r.json();
+    const h = j.hourly || {};
+    const ti = h.time ? h.time.indexOf(timeStr) : -1;
+    if (ti < 0) throw new Error(mm[1] + ': الوقت ما لقيناش');
+    const keys = Object.keys(h).filter(k => k === vname || k.indexOf(vname + '_member') === 0);
+    const vals = keys.map(k => h[k] && h[k][ti]).filter(v => typeof v === 'number' && Number.isFinite(v));
+    if (!vals.length) throw new Error(mm[1] + ': بلا قيم');
+    return { ar: mm[1], n: vals.length, vals };
+  });
+  const res = await Promise.allSettled(jobs);
+  const errs = [];
+  for (const r of res) {
+    if (r.status === 'fulfilled') { out.groups.push(r.value.ar + ' ' + r.value.n); out.members.push.apply(out.members, r.value.vals); }
+    else errs.push(String((r.reason && r.reason.message) || r.reason));
+  }
+  if (!out.members.length) out.err = errs.join(' · ') || 'ما رجعش حتى عضو';
+  return out;
+}
+function pctl(a, p) {
+  const b = a.slice().sort((x, y) => x - y);
+  const k = (b.length - 1) * p, f = Math.floor(k), c = Math.min(b.length - 1, f + 1);
+  return b[f] + (b[c] - b[f]) * (k - f);
+}
+
 // ---- model to model at the same valid time (one request, every model) ----
 async function uaCompare(level) {
   const bb = viewBox();
@@ -1585,7 +1619,23 @@ async function uaCompare(level) {
     rows.push({ key, level, centre, clim: climv, time: f.times[i] });
   }
   const stab = await uaStability(level, rows);
-  UA.cmp = { level, rows, stab, at: new Date().toISOString() };
+  const tsel = (rows.find(r => r.time) || {}).time;
+  const climC = tsel ? climAt(c.lat, c.lng, Number(String(tsel).slice(5, 7)) || 1) : null;
+  let ensStat = null;
+  if (tsel) {
+    try {
+      const ens = await fetchEnsAt(level, +c.lat.toFixed(3), +c.lng.toFixed(3), tsel);
+      if (ens.members.length) {
+        const mm = ens.members;
+        ensStat = { n: mm.length, mean: mm.reduce((a, b) => a + b, 0) / mm.length,
+          p10: pctl(mm, 0.1), p90: pctl(mm, 0.9),
+          above: climC == null ? null : mm.filter(v => v > climC).length,
+          clim: climC, groups: ens.groups };
+      } else ensStat = { err: ens.err || 'بلا أعضاء' };
+    } catch (e) { ensStat = { err: e.message }; }
+  }
+  UA.cmp = { level, rows, stab, ens: ensStat, at: new Date().toISOString(),
+    pt: { lat: +c.lat.toFixed(2), lng: +c.lng.toFixed(2) } };
   renderCompare();
 }
 
@@ -1617,11 +1667,20 @@ function renderCompare() {
     + n0(mean) + ' م). التشتت بين النماذج ' + n0(spread) + ' م'
     + (spread > 120 ? ' — تشتت كبير، الثقة ضعيفة.' : spread > 60 ? ' — تشتت متوسط.' : ' — تشتت صغير، الثقة عالية.') + '</div>';
   html += '<div class="ua-agree"><b>الانحراف:</b> ' + above + ' من ' + ok.length + ' نماذج فوق معدل 1991-2020، '
-    + (ok.length - above) + ' تحته. يعني احتمال أن يكون الارتفاع فوق المعدل ≈ ' + Math.round((above / ok.length) * 100) + '%.'
-    + ' <i>(احتمال تجريبي من تشتت النماذج، ماشي احتمال إحصائي كامل.)</i></div>';
-  // the clear result: the most likely height, the alternative, and how likely each is
-  const half = spread / 2;
-  const likely = Math.round((near / ok.length) * 100);
+    + (ok.length - above) + ' تحته. هادي حصّة النماذج، ماشي احتمال.</div>';
+  const e = UA.cmp.ens;
+  if (e && e.n) {
+    const pt = UA.cmp.pt || {};
+    html += '<div class="ua-agree"><b>أعضاء المجموعة:</b> ' + e.groups.join(' + ') + ' = ' + e.n + ' عضو فنفس الوقت، فالنقطة '
+      + Math.abs(pt.lat) + '°' + (pt.lat >= 0 ? 'N' : 'S') + ' ' + Math.abs(pt.lng) + '°' + (pt.lng >= 0 ? 'E' : 'W') + '. '
+      + 'المتوسط ' + n0(e.mean) + ' م، ومجال 10–90% من الأعضاء ' + n0(e.p10) + '–' + n0(e.p90) + ' م'
+      + (e.above == null ? '.' : '، و' + e.above + ' عضو فوق معدل 1991-2020.')
+      + ' <i>المصدر: Open-Meteo ensemble API (ECMWF ENS، 51 عضو، كل ساعة). الرقم هنا محسوب فالنقطة بالضبط، والجدول فوق مقروء من شبكة العرض، '
+      + 'هاد الفرق كيرجع لدقة الشبكة، ماشي لخطأ فالمعطيات.</i></div>';
+  } else if (e && e.err) {
+    html += '<div class="ua-agree"><b>أعضاء المجموعة:</b> ما قدرناش نجيبوهم (' + e.err + ')، فما كنعطيوش نسبة. '
+      + 'اللي عندنا هو اتفاق النماذج اللي فوق.</div>';
+  }
   // who disagrees, and how much: the analysis line names the outlier instead of hinting
   let out1 = null, outD = 0;
   for (const r of ok) { const d = Math.abs(r.centre - mean); if (d > outD) { outD = d; out1 = r; } }
@@ -1629,17 +1688,33 @@ function renderCompare() {
   const stabMax = stabVals.length ? Math.max.apply(null, stabVals.map(Math.abs)) : null;
   html += '<div class="ua-agree"><b>التحليل:</b> '
     + (out1 ? 'أبعد نموذج عن المتوسط هو ' + MODEL_AR[out1.key] + ' بفرق ' + n0(outD) + ' م. ' : '')
-    + (spread > 120 ? 'هاد التشتت كبير وكيبين أن موضع الأخدود/السلسلة مازال ما تقررش، فالقراءة خاصها تكون حذرة. '
+    + (spread > 120 ? 'هاد التشتت كبير وكيبين أن موضع الأخدود/الحيد مازال ما تقررش، فالقراءة خاصها تكون حذرة. '
        : spread > 60 ? 'تشتت متوسط: الشكل العام واضح ولكن التفاصيل (موضع المحور بالضبط) فيها خلاف. '
        : 'النماذج شبه متفقين، يعني الشكل العلوي مستقر والقراءة قوية. ')
     + (stabMax == null ? 'ما قدرناش نحسبو تغيّر التشغيل السابق لهاد الوقت.'
        : 'أكبر تغيّر من التشغيل السابق ' + n0(stabMax) + ' م، ' + (stabMax > 60 ? 'يعني التوقعات مازال كتتحرك.' : 'يعني التوقعات مستقرة بين التشغيلات.'))
     + '</div>';
-  html += '<div class="ua-res"><b>النتيجة:</b> الارتفاع الأرجح عند مركز الخريطة ' + n0(mean - half) + '–' + n0(mean + half)
-    + ' م (' + likely + '% من النماذج)، والبديل خارج هاد المجال ' + (100 - likely) + '%. '
-    + (above > ok.length / 2 ? 'الأغلبية فوق معدل 1991-2020، يعني ضغط علوي أقوى من المعتاد عند هاد المستوى.'
-       : above === ok.length / 2 ? 'النماذج منقسمة بحال بحال على المعدل، يعني الوضع غير مستقر.'
-       : 'الأغلبية تحت معدل 1991-2020، يعني أخدود علوي أعمق من المعتاد.') + '</div>';
+  const trend = above > ok.length / 2 ? 'ضغط علوي أقوى من المعتاد عند هاد المستوى.'
+    : above === ok.length / 2 ? 'النماذج منقسمة على المعدل، يعني الوضع غير مستقر.'
+    : 'أخدود علوي أعمق من المعتاد.';
+  if (e && e.n && e.above != null) {
+    const n = e.n, a = e.above, b = n - a;
+    const share = (k) => Math.round((k / n) * 100) + '%';
+    const side = a >= b ? 'فوق' : 'تحت';
+    const win = a >= b ? a : b;
+    html += '<div class="ua-res"><b>النتيجة:</b> '
+      + (win === n ? 'المجموعة كلها (' + n + ' من ' + n + ' عضو) ' + side + ' معدل 1991-2020'
+                   : win + ' من ' + n + ' عضو (' + share(win) + ') ' + side + ' معدل 1991-2020')
+      + '، والمجال الأرجح ' + n0(e.p10) + '–' + n0(e.p90) + ' م (10–90% من الأعضاء) حول متوسط ' + n0(e.mean) + ' م. '
+      + 'البديل: ' + (b === 0 ? 'ما كاينش عضو واحد ' + (side === 'فوق' ? 'تحت' : 'فوق') + ' المعدل.'
+         : a === 0 ? 'ما كاينش عضو واحد فوق المعدل.'
+         : (a >= b ? b : a) + ' من ' + n + ' عضو (' + share(Math.min(a, b)) + ') ' + (side === 'فوق' ? 'تحت' : 'فوق') + ' المعدل.')
+      + ' ' + trend + '</div>';
+  } else {
+    html += '<div class="ua-res"><b>النتيجة:</b> المجال بين النماذج ' + n0(mn) + '–' + n0(mx) + ' م حول متوسط ' + n0(mean)
+      + ' م، و' + near + ' من ' + ok.length + ' نماذج داخل ±60 م من المتوسط. بلا نسبة: النسبة كتطلب أعضاء مجموعة، وما توفراتش دابا. '
+      + trend + '</div>';
+  }
   el.innerHTML = html;
 }
 
