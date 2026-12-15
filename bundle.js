@@ -356,6 +356,21 @@ function buildLabels() {
 }
 function measureLabels() { /* widths are measured on the canvas, nothing to do here */ }
 function placeLabels() { if (lRAF) return; lRAF = requestAnimationFrame(drawLabels); }
+const PLACED = [];          // every rect already drawn: cards win, then names, then numbers
+const HL_H = 27;
+function hits(r) {
+  for (const p of PLACED) if (!(r.x + r.w < p.x || p.x + p.w < r.x || r.y + r.h < p.y || p.y + p.h < r.y)) return true;
+  return false;
+}
+function hlCardW(name) {
+  labelCanvas();
+  if (!lctx) return 54;
+  lctx.font = '900 12px Tajawal, system-ui, sans-serif';
+  const a1 = lctx.measureText('H 1029').width;
+  lctx.font = '700 9px Tajawal, system-ui, sans-serif';
+  const b1 = lctx.measureText(name || '').width;
+  return Math.ceil(Math.max(a1, b1) + 13);
+}
 function drawLabels() {
   lRAF = 0;
   const tL = performance.now();
@@ -366,11 +381,12 @@ function drawLabels() {
   const w = box.width, h = box.height, z = map.getZoom(), guard = railGuard();
   lctx.clearRect(0, 0, w, h);
   lctx.textAlign = 'center'; lctx.textBaseline = 'middle';
-  const placed = [];
+  PLACED.length = 0;
+  // pressure cards are drawn last and own their space, so they are reserved first
   if (S.layer === 'mslp') for (const c of hlPicks) {
     const pt = map.project([c.lon, c.lat]);
-    const cw = Math.max(54, (c.name || '').length * 6.4 + 26);
-    placed.push({ x: pt.x - cw / 2 - 4, y: pt.y - 24, w: cw + 8, h: 48 });
+    const cw = hlCardW(c.name);
+    PLACED.push({ x: pt.x - cw / 2 - 2, y: pt.y - HL_H / 2 - 2, w: cw + 4, h: HL_H + 4 });
   }
   for (const L of labels) {
     if (z < L.minZ) continue;
@@ -379,16 +395,16 @@ function drawLabels() {
     if (L.fk !== L.font) { lctx.font = L.font; L.w = Math.ceil(lctx.measureText(L.text).width); L.fk = L.font; }
     const cw = L.w + 10, ch = L.size + 8;
     const cand = { x: pt.x - cw / 2, y: pt.y - ch / 2, w: cw, h: ch };
-    if (placed.some(p => !(cand.x + cand.w < p.x || p.x + p.w < cand.x || cand.y + cand.h < p.y || p.y + p.h < cand.y))) continue;
-    placed.push(cand);
+    if (hits(cand)) continue;
+    PLACED.push(cand);
     lctx.font = L.font;
     lctx.lineWidth = 3; lctx.strokeStyle = 'rgba(255,255,255,.94)';
     lctx.strokeText(L.text, pt.x, pt.y);
     lctx.fillStyle = L.color;
     lctx.fillText(L.text, pt.x, pt.y);
   }
-  drawValues();   // field numbers ride the same canvas, so they stay crisp at any raster size
-  drawHL();       // pressure letters, values and names
+  drawValues();   // numbers yield to names and cards, and to each other
+  drawHL();       // cards last: nothing is ever drawn under a card
   pt('labels', tL);
 }
 function drawValues() {
@@ -413,25 +429,16 @@ function drawValues() {
     const pt = map.project([lo, la]);
     if (pt.x < 26 || pt.y < 26 || pt.x > w - guard - 26 || pt.y > h - 112) continue;
     const txt = (dec ? n1(v) : n0(v)) + unit;
+    const tw = Math.ceil(lctx.measureText(txt).width) + 6;
+    const cand = { x: pt.x - tw / 2, y: pt.y - 8, w: tw, h: 16 };
+    if (hits(cand)) continue;
+    PLACED.push(cand);
     lctx.lineWidth = 3; lctx.strokeStyle = 'rgba(6,16,26,.55)';
     lctx.strokeText(txt, pt.x, pt.y);
     lctx.fillStyle = '#fff';
     lctx.fillText(txt, pt.x, pt.y);
   }
 }
-
-// ---------- geocoding: any city on earth ----------
-async function geocode(name) {
-  const u = 'https://geocoding-api.open-meteo.com/v1/search?name=' + encodeURIComponent(name) + '&count=8&language=ar&format=json';
-  const r = await fetchT(u, {}, 12000);
-  if (!r.ok) throw new Error('geocoding ' + r.status);
-  const j = await r.json();
-  return (j.results || []).map(x => ({ name: x.name, country: x.country || '', admin: x.admin1 || '',
-    lat: x.latitude, lon: x.longitude, tz: x.timezone || '', pop: x.population || 0 }));
-}
-
-// ---------- live fields over the visible box ----------
-let GRID_N = 12;
 function gridSize(bb) {
   const span = Math.abs(bb[2] - bb[0]);
   // Open-Meteo bills (points x models x variables)/10 against 5000 per hour:
@@ -1232,11 +1239,11 @@ function pickHL() {
     const cands = [full, full.replace('فوق ', '')];
     let name = null, cw = 0;
     for (const nm of cands) {
-      const w2 = Math.max(54, nm.length * 6.4 + 26);
+      const w2 = hlCardW(nm);
       if (pt.x - w2 / 2 >= 8 && pt.x + w2 / 2 <= box.width - guard - 8 && pt.y >= 60 && pt.y <= box.height - 122) { name = nm; cw = w2; break; }
     }
     if (!name) continue;   // no room for a card at this centre: skip it rather than show a nameless one
-    const chh = 40;
+    const chh = HL_H;
     const cand = { x: pt.x - cw / 2, y: pt.y - chh / 2, w: cw, h: chh };
     if (taken.some(t => !(cand.x + cand.w < t.x || t.x + t.w < cand.x || cand.y + cand.h < t.y || t.y + t.h < cand.y))) continue;
     taken.push(cand);
@@ -1251,20 +1258,18 @@ function drawHL() {
   for (const c of hlPicks) {
     const pt = map.project([c.lon, c.lat]);
     const nm = c.name || '';
-    const cw = Math.max(54, nm.length * 6.4 + 26), chh = 40;
+    const cw = hlCardW(nm), chh = HL_H;
     const x = pt.x - cw / 2, y = pt.y - chh / 2;
     lctx.beginPath();
-    if (lctx.roundRect) lctx.roundRect(x, y, cw, chh, 9); else lctx.rect(x, y, cw, chh);
-    lctx.fillStyle = 'rgba(255,255,255,.9)'; lctx.fill();
-    lctx.strokeStyle = 'rgba(10,20,30,.14)'; lctx.lineWidth = 1; lctx.stroke();
+    if (lctx.roundRect) lctx.roundRect(x, y, cw, chh, 8); else lctx.rect(x, y, cw, chh);
+    lctx.fillStyle = 'rgba(255,255,255,.94)'; lctx.fill();
+    lctx.strokeStyle = 'rgba(10,20,30,.16)'; lctx.lineWidth = 1; lctx.stroke();
     lctx.fillStyle = c.type === 'H' ? '#9d1f1f' : '#123f8a';
-    lctx.font = '900 13px Tajawal, system-ui, sans-serif';
-    lctx.fillText(c.type, pt.x, y + 11);
-    lctx.font = '700 10px Tajawal, system-ui, sans-serif';
-    lctx.fillText(n0(c.v), pt.x, y + 23);
+    lctx.font = '900 12px Tajawal, system-ui, sans-serif';
+    lctx.fillText(c.type + ' ' + n0(c.v), pt.x, y + 8.5);
     lctx.font = '700 9px Tajawal, system-ui, sans-serif';
     lctx.fillStyle = 'rgba(20,40,60,.94)';
-    lctx.fillText(nm, pt.x, y + 34);
+    lctx.fillText(nm, pt.x, y + 19);
   }
 }
 
