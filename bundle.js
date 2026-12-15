@@ -286,7 +286,7 @@ function localStyle() {
 try {
   maplibregl.setRTLTextPlugin('vendor/rtl.js', false, (err) => { if (err) console.error('rtl plugin: ' + err); });
 } catch (e) { console.error('rtl plugin: ' + e); }
-const map = new maplibregl.Map({ container: 'map', style: REMOTE_STYLE, center: [8, 20], zoom: 1.25,
+const map = new maplibregl.Map({ container: 'map', style: REMOTE_STYLE, center: [-6.8, 31.8], zoom: 4.6,
   attributionControl: { compact: true }, dragRotate: false, maxZoom: 11, minZoom: 1 });
 map.touchZoomRotate.disableRotation();
 window.MAP = map;
@@ -514,39 +514,50 @@ async function fetchField(bb, key, need, layer) {
   const vars = (need && need.length ? need : Object.keys(VARS));
   const hourly = vars.join(',');
   const up = MODEL_UP[key];
-  const recs = [];
+  // The chunks do not depend on each other, so they travel together: fetching them one
+  // after another (with a pause between) was what kept the first paint waiting a second.
+  const chunks = [];
+  for (let k = 0; k < pts.length; k += BATCH) chunks.push(pts.slice(k, k + BATCH));
+  const urls = chunks.map(ch => (marine
+    ? 'https://marine-api.open-meteo.com/v1/marine?latitude=' + ch.map(p => p[0]).join(',')
+      + '&longitude=' + ch.map(p => p[1]).join(',') + '&hourly=' + hourly
+      + '&forecast_days=8&timezone=UTC'
+    : 'https://api.open-meteo.com/v1/forecast?latitude=' + ch.map(p => p[0]).join(',')
+      + '&longitude=' + ch.map(p => p[1]).join(',') + '&hourly=' + hourly + '&models=' + up
+      + '&wind_speed_unit=ms&forecast_days=15&timezone=UTC'));
+  const parts = new Array(chunks.length);
   let waits = 0;
-  for (let k = 0; k < pts.length; k += BATCH) {
-    const ch = pts.slice(k, k + BATCH);
-    const url = marine
-      ? 'https://marine-api.open-meteo.com/v1/marine?latitude=' + ch.map(p => p[0]).join(',')
-        + '&longitude=' + ch.map(p => p[1]).join(',') + '&hourly=' + hourly
-        + '&forecast_days=8&timezone=UTC'
-      : 'https://api.open-meteo.com/v1/forecast?latitude=' + ch.map(p => p[0]).join(',')
-        + '&longitude=' + ch.map(p => p[1]).join(',') + '&hourly=' + hourly + '&models=' + up
-        + '&wind_speed_unit=ms&forecast_days=15&timezone=UTC';
-    let r = await fetchT(url, { cache: 'no-store' }, 14000);
-    if (r.status === 429 && waits < 1) {
-      waits++;
-      const reset = Number(r.headers.get('x-ratelimit-reset')) * 1000;
-      S.quotaReset = reset || null;
-      const wait = (reset || Date.now() + 30000) - Date.now() + 1500;
-      if (wait > 70000) throw new Error('تجاوزنا سقف Open-Meteo المجاني حتى ' + hm(new Date(reset).toISOString()) + ' UTC');
-      await new Promise(res => setTimeout(res, Math.max(4000, wait)));
-      r = await fetchT(url, { cache: 'no-store' }, 14000);
+  let cursor = 0;
+  async function worker() {
+    while (cursor < urls.length) {
+      const i = cursor++;
+      const url = urls[i];
+      let r = await fetchT(url, { cache: 'no-store' }, 14000);
+      if (r.status === 429 && waits < 1) {
+        waits++;
+        const reset = Number(r.headers.get('x-ratelimit-reset')) * 1000;
+        S.quotaReset = reset || null;
+        const wait = (reset || Date.now() + 30000) - Date.now() + 1500;
+        if (wait > 70000) throw new Error('تجاوزنا سقف Open-Meteo المجاني حتى ' + hm(new Date(reset).toISOString()) + ' UTC');
+        await new Promise(res => setTimeout(res, Math.max(4000, wait)));
+        r = await fetchT(url, { cache: 'no-store' }, 14000);
+      }
+      if (r.status === 429) {
+        const reset = Number(r.headers.get('x-ratelimit-reset')) * 1000;
+        S.quotaReset = reset || null;
+        throw new Error('تجاوزنا سقف Open-Meteo المجاني' + (reset ? ' حتى ' + hm(new Date(reset).toISOString()) + ' UTC' : ''));
+      }
+      if (!r.ok) throw new Error('Open-Meteo ' + r.status);
+      const j = await r.json();
+      const arr = Array.isArray(j) ? j : [j];
+      if (arr.length !== chunks[i].length) throw new Error('عدد النقاط ما تطابقش');
+      for (const x of arr) { if (!x.hourly || !x.hourly.time) throw new Error('رد بلا معطيات'); }
+      parts[i] = arr;
     }
-    if (r.status === 429) {
-      const reset = Number(r.headers.get('x-ratelimit-reset')) * 1000;
-      S.quotaReset = reset || null;
-      throw new Error('تجاوزنا سقف Open-Meteo المجاني' + (reset ? ' حتى ' + hm(new Date(reset).toISOString()) + ' UTC' : ''));
-    }
-    if (!r.ok) throw new Error('Open-Meteo ' + r.status);
-    const j = await r.json();
-    const arr = Array.isArray(j) ? j : [j];
-    if (arr.length !== ch.length) throw new Error('عدد النقاط ما تطابقش');
-    for (const x of arr) { if (!x.hourly || !x.hourly.time) throw new Error('رد بلا معطيات'); recs.push(x); }
-    if (k + BATCH < pts.length) await new Promise(res => setTimeout(res, 180));
   }
+  // 4 at a time keeps us far under the 600/minute ceiling while the chunks overlap
+  await Promise.all(Array.from({ length: Math.min(4, urls.length) }, worker));
+  const recs = [].concat.apply([], parts);
   // 15 days on the axis: hourly for the first 3 days, then every 3rd hour, which is
   // the resolution the models actually run at further out
   const all = recs[0].hourly.time;
@@ -593,39 +604,84 @@ function seriesOf(name) { const f = field(); if (!f || !f[name]) return null; re
 // The marine field must end at the real coastline, not at the edges of a grid cell:
 // the country polygons the app already carries are rasterised once per raster box and
 // used to punch the land out of the field.
-let LAND_MASK = null;
-function landMask(iw, ih, x0, x1, yN, yS) {
-  const key = iw + '|' + ih + '|' + x0.toFixed(3) + '|' + x1.toFixed(3) + '|' + yN.toFixed(4) + '|' + yS.toFixed(4);
-  if (LAND_MASK && LAND_MASK.key === key) return LAND_MASK.cv;
+let MASKC = null;      // the coastline mask, drawn once per zoom bucket at a fixed size
+let LAND50 = null, LAND50_P = null;
+
+// the app's own world outline is 1:110m and bulges offshore by up to half a degree, which
+// leaves grey bands over the sea; the marine mask uses a 1:50m coastline instead
+function ensureLand() {
+  if (LAND50 || LAND50_P) return LAND50_P || Promise.resolve(LAND50);
+  LAND50_P = fetchT('data/land50.json', {}, 20000).then(r => {
+    if (!r.ok) throw new Error('ملف الساحل ' + r.status);
+    return r.json();
+  }).then(j => {
+    const d = j.d, rings = [];
+    let i = 0;
+    while (i < d.length) {
+      const n = d[i++], ring = new Array(n);
+      for (let k = 0; k < n; k++) { ring[k] = [d[i++], d[i++]]; }
+      rings.push(ring);
+    }
+    LAND50 = rings;
+    MASKC = null;
+    return rings;
+  }).catch(e => { console.error('land50: ' + (e && e.message ? e.message : e)); LAND50 = []; return LAND50; });
+  return LAND50_P;
+}
+
+// Draw the land once into a fixed 1024x1024 mercator canvas, then reuse it: every paint is a
+// single drawImage, not a 28k-point path. Rebuilt only when the zoom moves by 0.5 or the raster
+// needs a box the cached one does not cover.
+function maskCanvas(x0, x1, yN, yS) {
+  const z = map.getZoom();
+  const covers = (M) => M && Math.abs(M.z - z) < 0.5
+    && x0 >= M.X0 && x1 <= M.X1 && yN >= M.Y0 && yS <= M.Y1;
+  if (covers(MASKC)) return MASKC;
+  const b = map.getBounds();
+  const w = Math.max(-180, b.getWest()), e = Math.min(180, b.getEast());
+  const so = Math.max(-80, b.getSouth()), n = Math.min(84, b.getNorth());
+  const padX = (e - w) * 0.9, padY = (n - so) * 0.9;
+  const X0 = Math.max(-180, w - padX), X1 = Math.min(180, e + padX);
+  const Y0 = merc(Math.min(85, n + padY)), Y1 = merc(Math.max(-85, so - padY));
+  const SZ = 1024;
   const cv = document.createElement('canvas');
-  cv.width = iw; cv.height = ih;
+  cv.width = SZ; cv.height = SZ;
   const c2 = cv.getContext('2d');
   c2.fillStyle = '#000';
-  c2.strokeStyle = '#000';
-  c2.lineWidth = 3;
-  c2.lineJoin = 'round';
-  const feats = (window.CZ_WORLD && window.CZ_WORLD.countries && window.CZ_WORLD.countries.features) || [];
-  const X = lo => (lo - x0) / (x1 - x0) * iw;
-  const Y = la => (merc(la) - yN) / (yS - yN) * ih;
-  for (const f of feats) {
-    const g = f && f.geometry;
-    if (!g) continue;
-    const polys = g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [];
-    for (const poly of polys) {
+  const X = lo => (lo - X0) / (X1 - X0) * SZ;
+  const Y = la => (merc(la) - Y0) / (Y1 - Y0) * SZ;
+  const rings = (LAND50 && LAND50.length) ? LAND50 : null;
+  if (rings) {
+    for (const ring of rings) {
       c2.beginPath();
-      for (const ring of poly) {
-        for (let i = 0; i < ring.length; i++) {
-          const px = X(ring[i][0]), py = Y(ring[i][1]);
-          if (i === 0) c2.moveTo(px, py); else c2.lineTo(px, py);
-        }
-        c2.closePath();
+      for (let i = 0; i < ring.length; i++) {
+        const px = X(ring[i][0]), py = Y(ring[i][1]);
+        if (i === 0) c2.moveTo(px, py); else c2.lineTo(px, py);
       }
+      c2.closePath();
       c2.fill();
-      c2.stroke();
+    }
+  } else {
+    const feats = (window.CZ_WORLD && window.CZ_WORLD.countries && window.CZ_WORLD.countries.features) || [];
+    for (const f of feats) {
+      const g = f && f.geometry;
+      if (!g) continue;
+      const polys = g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [];
+      for (const poly of polys) {
+        c2.beginPath();
+        for (const ring of poly) {
+          for (let i = 0; i < ring.length; i++) {
+            const px = X(ring[i][0]), py = Y(ring[i][1]);
+            if (i === 0) c2.moveTo(px, py); else c2.lineTo(px, py);
+          }
+          c2.closePath();
+        }
+        c2.fill('evenodd');
+      }
     }
   }
-  LAND_MASK = { key, cv };
-  return cv;
+  MASKC = { cv, X0, X1, Y0, Y1, z, SZ };
+  return MASKC;
 }
 
 function sampler(values, lenient) {
@@ -643,10 +699,6 @@ function sampler(values, lenient) {
       // a field with holes (marine data has none over land) must still read as a continuous
       // field over the water: average whatever corners are valid, weighted by distance
       if (!lenient) return null;
-      // clip at the data edge: a pixel whose nearest node has no value stays empty, so the
-      // field stops at the coast instead of bleeding inland
-      const nx0 = Math.round(fx), ny0 = Math.round(fy);
-      if (values[ny0 * nx + nx0] == null) return null;
       let sw = 0, sv = 0;
       const w = [[a, (1 - tx) * (1 - ty)], [b, tx * (1 - ty)], [c, (1 - tx) * ty], [d, tx * ty]];
       for (const it of w) { if (it[0] != null) { sw += it[1]; sv += it[0] * it[1]; } }
@@ -697,8 +749,11 @@ function paintInner() {
   const dpr = Math.min(window.devicePixelRatio || 1, 3);
   const cw = map.getContainer().clientWidth, chh = map.getContainer().clientHeight;
   // the field is smooth and the numbers now live on the screen canvas, so the raster
-  // can stay small: fewer pixels to blend, same look, far less work per repaint
-  const k = Math.min(dpr, 1024 / Math.max(1, Math.max(cw, chh)));
+  // can stay small: fewer pixels to blend, same look, far less work per repaint.
+  // The first paint runs at a lower cap so the map is never blank while the phone
+  // encodes a megapixel PNG; the full-quality repaint follows a moment later.
+  const smallFirst = !window.__firstField;
+  const k = Math.min(dpr, (smallFirst ? 640 : 1024) / Math.max(1, Math.max(cw, chh)));
   const iw = Math.max(320, Math.round(cw * k));
   const ih = Math.max(320, Math.round(chh * k));
   const cv = document.createElement('canvas');
@@ -744,13 +799,15 @@ function paintInner() {
   if (meta.dir) drawArrows(ctx, iw, ih, yN, yS, x0, x1, sample, sampler(seriesOf(meta.dir), marine));
   if (marine) {
     // punch the land out of the finished raster so the field ends on the coastline
-    try {
-      const mask = landMask(iw, ih, x0, x1, yN, yS);
-      ctx.save();
-      ctx.globalCompositeOperation = 'destination-out';
-      ctx.drawImage(mask, 0, 0);
-      ctx.restore();
-    } catch (e) { /* no geometry: leave the field as it is */ }
+    const M = maskCanvas(x0, x1, yN, yS);
+    const sx = (x0 - M.X0) / (M.X1 - M.X0) * M.SZ;
+    const sw = (x1 - x0) / (M.X1 - M.X0) * M.SZ;
+    const sy = (yN - M.Y0) / (M.Y1 - M.Y0) * M.SZ;
+    const sh = (yS - yN) / (M.Y1 - M.Y0) * M.SZ;
+    ctx.save();
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.drawImage(M.cv, sx, sy, sw, sh, 0, 0, iw, ih);
+    ctx.restore();
   }
 
   if (S.layer === 'mslp') pickHL();
@@ -771,6 +828,10 @@ function paintInner() {
   map.getSource(S.imgId).updateImage({ url: px2, coordinates: coords });
   pt('upload', tp);
   PERF.paints++;
+  // measured from the moment the page started to the moment a field is actually on screen
+  if (!window.__firstField) window.__firstField = Math.round(performance.now());
+  PERF.tPaint = Math.round(performance.now());
+  if (smallFirst) setTimeout(() => { S.raster = null; S.lastPaint = 0; paint(); }, 300);
   placeLabels();
 }
 const BLANK_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
@@ -888,7 +949,7 @@ function readout() {
 
 // ---------- loading ----------
 function apply(res, key) {
-  if (!window.__firstField) window.__firstField = Math.round(performance.now());
+  PERF.tApply = Math.round(performance.now());
   S.raster = null;   // new numbers for the same box must repaint, not be skipped as 'already covered'
   S.fields[key] = res.data;
   S.box[key] = res.bbox;
@@ -908,7 +969,8 @@ async function load(force, key) {
   // the marine API rejects the polar south (a -84 grid returns 400), so the marine raster
   // covers the oceans it actually serves instead of failing the whole layer
   if (S.layer === 'marine') bb = [bb[0], Math.max(bb[1], -70), bb[2], Math.min(bb[3], 80)];
-  GRID_MULT = S.layer === 'marine' ? 1.5 : 1;
+  GRID_MULT = 1;   // the coastline mask does the clipping now, so the marine data can stay coarse
+  if (S.layer === 'marine') { try { await ensureLand(); } catch (e) {} }
   const have = (S.fields[key] && S.fields[key].have) || [];
   const missing = (LAYER_VARS[S.layer] || Object.keys(VARS)).some(v => have.indexOf(v) < 0);
   if (!force && S.fields[key] && covers(key, bb) && !missing) { if (key === S.model) { paint(); readout(); } return; }
@@ -985,15 +1047,21 @@ function setTime(i) {
 }
 
 let booted = false;
+// The numbers come from Open-Meteo, not from the basemap: start the fetch the moment the
+// script runs instead of waiting for the style and tiles to finish (that wait was ~1 s).
+try { load(false).catch(() => {}); } catch (e) { console.error('early load: ' + e); }
 async function boot() {
   if (booted) return;
   booted = true;
   S.ready = true;
+  PERF.tBoot = Math.round(performance.now());
   hideStyleLabels();
   if (ownLabels && !labels.length) { buildLabels(); measureLabels(); }
   placeLabels();
   legend();
-  await load(true);
+  // the field data never depended on the basemap: if the early fetch already landed, this
+  // is instant; if it failed, fetch now for real
+  if (!S.fields[S.model]) await load(true); else await load(false);
   paint(); readout(); placeLabels();
 }
 map.on('load', boot);
@@ -1003,7 +1071,11 @@ map.on('styledata', () => {
   setTimeout(() => paint(), 80);
 });
 map.on('style.load', () => {
+  PERF.tStyleLoad = Math.round(performance.now());
   hideStyleLabels();
+  // the style is parsed here; 'load' would wait for every tile to finish rendering, which
+  // is what held the first field back by two and a half seconds
+  boot();
   if (localBasemap) {
     // setStyle drops every source and layer we added, the field raster included: rebuild it
     S.imgId = null; S.pendingImg = false;
@@ -1412,6 +1484,21 @@ window.CZ_FORCE = () => {
   paint();
   return JSON.stringify({ field: !!map.getSource('field'), layer: !!map.getLayer('field-layer'),
     srcs: Object.keys(map.getStyle().sources || {}), px: S.pxCount, err: window.__paintErr });
+};
+window.CZ_MASKPT = (lat, lon) => {
+  const f = field();
+  if (!f) return 'no field';
+  const g = f.grid;
+  const west = g.lon[0], east = g.lon[g.lon.length - 1];
+  const south = g.lat[0], north = g.lat[g.lat.length - 1];
+  const extX = Math.max(0.4, (east - west) * 0.16), extY = Math.max(0.4, (north - south) * 0.16);
+  const x0 = west - extX, x1 = east + extX, y0 = Math.min(85, north + extY), y1 = Math.max(-85, south - extY);
+  const iw = 640, ih = 900;
+  const cv = landMask(iw, ih, x0, x1, merc(y0), merc(y1));
+  const c2 = cv.getContext('2d');
+  const X = Math.round((lon - x0) / (x1 - x0) * iw), Y = Math.round((merc(lat) - merc(y0)) / (merc(y1) - merc(y0)) * ih);
+  if (X < 0 || Y < 0 || X >= iw || Y >= ih) return 'outside';
+  return c2.getImageData(X, Y, 1, 1).data[3];
 };
 window.CZ_GOTO = (lat, lon, z) => { map.jumpTo({ center: [lon, lat], zoom: z || map.getZoom() }); return JSON.stringify({ c: map.getCenter(), z: map.getZoom() }); };
 window.CZ_STATE = () => JSON.stringify({ imgId: S.imgId, ready: S.ready, pending: S.pendingImg, moving: map.isMoving(), local: localBasemap });
