@@ -128,6 +128,13 @@ async function openWing(lat, lon, label, modelKey) {
     out.push('<div class="wg-h">السيناريوهات</div><div class="pt-note">الـensemble ما وصلش دابا، إذن ما كنعطيوش نسب. المحاولة كتعاود فالتحديث الجاي.</div>');
   }
 
+  // ---- 4b. the jet stream over Morocco and the near Atlantic ----
+  try {
+    out.push(await CZ.jetBlock(model));
+  } catch (e) {
+    out.push('<div class="wg-h">التيار النفاث</div><div class="pt-note">تعذر تحميل معطيات التيار النفاث: ' + e.message + '</div>');
+  }
+
   // ---- 5. sources and thresholds ----
   out.push('<div class="wg-h">المصادر والعتبات</div><div class="src">'
     + srcRow('المعطيات الساعية', 'Open-Meteo، نماذج ' + keys.map(k => CZ.MODEL_AR[k]).join(' · '), 'كل ساعة، تحديث ' + CZ.hm(M.updated || '') + ' UTC')
@@ -209,6 +216,8 @@ const LAYERS = {
            ar: 'الضغط عند سطح البحر', read: 'الخطوط كل 4 هكتوباسكال. الأزرق منخفض ويجذب الجبهات، والأحمر مرتفع يصدّها.' },
   ua:    { field: 'ua',     dir: null,     unit: 'م',     scale: 1,   alpha: 0.62, iso: 60,   floor: null, dec: 0,
            ar: 'ارتفاع 500 هكتوباسكال', read: 'خطوط الارتفاع كل 60 متر. الأزرق منخفض (أخدود) والأحمر مرتفع (حيد).' },
+  jet:   { field: 'jspeed', dir: 'jdir',   unit: 'كم/س',  scale: 3.6, alpha: 0.74, iso: null,  floor: 2,    dec: 0,
+           ar: 'التيار النفاث عند 250 هكتوباسكال', read: 'اللون هو سرعة الريح فـ250 هكتوباسكال (حوالي 10,600 م). الأسهم اتجاه هبوبها. البنفسجي والأحمر فوق 150 كم/س: هادوك هوما محور التيار النفاث.' },
   uaanom:{ field: 'anom',   dir: null,     unit: 'م',     scale: 1,   alpha: 0.66, iso: 60,   floor: null, dec: 0,
            ar: 'انحراف 500 هكتوباسكال عن معدل \u20661991-2020\u2069', read: 'الأزرق تحت المعدل والأحمر فوق المعدل. الخطوط هي الارتفاع المطلق كل 60 متر.', ref: '' },
   cloud: { field: 'cloud',  dir: null,     unit: '%',     scale: 1,   alpha: 0.80, iso: null, floor: 8,    dec: 0,
@@ -224,6 +233,7 @@ const RAMPS = {
   cloud: [[8, 236, 241, 246], [35, 205, 216, 228], [65, 158, 174, 192], [100, 92, 108, 126]],
   ua: [[4800, 40, 60, 120], [5100, 55, 105, 175], [5300, 80, 160, 200], [5450, 150, 205, 190], [5560, 225, 220, 140], [5650, 245, 175, 90], [5750, 225, 105, 80], [5850, 175, 60, 105], [6000, 120, 45, 145]],
   uaanom: [[-200, 40, 45, 140], [-120, 65, 105, 195], [-60, 120, 165, 225], [-20, 190, 215, 240], [0, 245, 245, 245], [20, 250, 215, 190], [60, 235, 160, 130], [120, 205, 95, 80], [200, 150, 35, 55]],
+  jet: [[0, 228, 236, 244], [25, 180, 215, 238], [50, 120, 185, 232], [75, 70, 160, 205], [100, 110, 195, 150], [125, 245, 225, 110], [150, 250, 175, 70], [175, 238, 105, 80], [200, 180, 60, 150]],
   mslp: [[975, 130, 85, 205], [995, 65, 140, 225], [1010, 60, 185, 175], [1018, 235, 215, 105], [1026, 245, 160, 85], [1036, 195, 75, 105]],
   marine: [[0.05, 225, 240, 248], [0.5, 150, 210, 240], [1, 85, 170, 235], [2, 65, 135, 220], [3, 90, 110, 205], [4.5, 130, 85, 190], [6, 175, 70, 160], [8, 210, 60, 120]],
 };
@@ -463,13 +473,15 @@ function gridSize(bb) {
 }
 const VARS = { wind_speed_10m: 'wspeed', wind_direction_10m: 'wdir', wind_gusts_10m: 'wgust',
   precipitation: 'precip', temperature_2m: 'temp', pressure_msl: 'mslp', cloud_cover: 'cloud',
-  wave_height: 'wave', wave_period: 'wper', ocean_current_velocity: 'cur', ocean_current_direction: 'curdir' };
+  wave_height: 'wave', wave_period: 'wper', ocean_current_velocity: 'cur', ocean_current_direction: 'curdir',
+  wind_speed_250hPa: 'jspeed', wind_direction_250hPa: 'jdir', geopotential_height_250hPa: 'jhgt' };
 // one layer needs one or two variables: fetching the other five costs 5x the quota
 // and 5x the payload for numbers nobody is looking at
 const LAYER_VARS = {
   temp: ['temperature_2m'], rain: ['precipitation'],
   wind: ['wind_speed_10m', 'wind_direction_10m'], gust: ['wind_gusts_10m'],
   mslp: ['pressure_msl'], cloud: ['cloud_cover'],
+  jet: ['wind_speed_250hPa', 'wind_direction_250hPa', 'geopotential_height_250hPa'],
   marine: ['wave_height', 'wave_period', 'ocean_current_velocity', 'ocean_current_direction'],
 };
 const TTL = 30 * 60 * 1000;
@@ -795,7 +807,9 @@ function paintInner() {
   S.pxCount = nz;
   ctx.putImageData(img, 0, 0);
   let tp = pt('pixels', tStart);
-  if (meta.iso) drawIso(ctx, iw, ih, rows, x0, x1, S.layer === 'uaanom' ? sampler(seriesOf('ua')) : sample, S.layer === 'uaanom' ? 60 : meta.iso);
+  // the iso step is written in display units (km/h, °C, hPa) while the field is stored raw,
+  // so it has to be divided by the layer scale or the line lands where no value exists
+  if (meta.iso) drawIso(ctx, iw, ih, rows, x0, x1, S.layer === 'uaanom' ? sampler(seriesOf('ua')) : sample, S.layer === 'uaanom' ? 60 : meta.iso / (meta.scale || 1));
   if (meta.dir) drawArrows(ctx, iw, ih, yN, yS, x0, x1, sample, sampler(seriesOf(meta.dir), marine));
   if (marine) {
     // punch the land out of the finished raster so the field ends on the coastline
@@ -850,6 +864,20 @@ function drawIso(ctx, iw, ih, rows, west, east, sample, step) {
       const v = sample(la, west + (i / (gx - 1)) * (east - west));
       vals[j * gx + i] = v == null ? NaN : v;
     }
+  }
+  // a coarse model grid makes bilinear contours look angular: two light box-blur passes
+  // round the corners off without moving the line
+  for (let pass = 0; pass < 2; pass++) {
+    const cp = new Float32Array(vals);
+    for (let j = 1; j < gy - 1; j++) for (let i = 1; i < gx - 1; i++) {
+      let sum = 0, cnt = 0;
+      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+        const v = vals[(j + dj) * gx + i + di];
+        if (Number.isFinite(v)) { sum += v; cnt++; }
+      }
+      cp[j * gx + i] = cnt ? sum / cnt : NaN;
+    }
+    vals.set(cp);
   }
   let lo = Infinity, hi = -Infinity;
   for (const v of vals) if (Number.isFinite(v)) { if (v < lo) lo = v; if (v > hi) hi = v; }
@@ -1264,6 +1292,19 @@ async function openPoint(ll) {
     full.push('<tr><td>' + MODEL_AR[k] + '</td><td><bdi dir="ltr">' + n1(dd.tmax) + '° / ' + n1(dd.tmin) + '°</bdi></td><td><bdi dir="ltr">' + n1(dd.rain) + ' مم</bdi></td><td><bdi dir="ltr">' + n1(dd.wmax) + '</bdi></td><td><bdi dir="ltr">' + n0(dd.cloud) + '%</bdi></td></tr>');
   }
   out.push('<div class="wg-h">كل النماذج اليوم</div><table class="pt-tab"><tr><th>النموذج</th><th>قصوى/دنيا</th><th>مطر</th><th>ريح</th><th>سحاب</th></tr>' + full.join('') + '</table>');
+  if (S.layer === 'jet') {
+    try {
+      const j = await jetPoint(ll.lat, ll.lng, S.model);
+      out.push('<div class="wg-h">التيار النفاث فوق هاد النقطة · 250 هكتوباسكال</div>'
+        + '<div class="pt-two"><div><bdi dir="ltr">' + n0(j.speed) + ' كم/س</bdi><span>السرعة</span></div>'
+        + '<div><bdi dir="ltr">' + n0(j.dir) + '°</bdi><span>' + dirAr(j.dir) + '</span></div>'
+        + '<div><bdi dir="ltr">' + n0(j.hgt) + ' م</bdi><span>ارتفاع السطح</span></div>'
+        + '<div><bdi dir="ltr">' + hm(j.time) + '</bdi><span>UTC</span></div></div>'
+        + '<div class="pt-note">قراءة للحالة الحالية عند 250 هكتوباسكال، ماشي تنبؤ. المصدر: Open-Meteo · ' + MODEL_AR[S.model] + '.</div>');
+    } catch (e) {
+      out.push('<div class="wg-h">التيار النفاث</div><div class="pt-note">تعذر تحميل قراءة 250 هكتوباسكال: ' + e.message + '</div>');
+    }
+  }
   out.push('<div class="pt-foot">المصدر: Open-Meteo (ECMWF IFS، NOAA GFS، DWD ICON، Météo-France، UKMO، JMA، GEM، CMA). القيمة عند النقطة هي أقرب خلية فالنموذج، ماشي محطة أرضية. وقت التحديث ' + hm(new Date().toISOString()) + ' UTC.</div>');
   sheet.innerHTML = out.join('');
   bindClose(sheet);
@@ -1478,6 +1519,142 @@ function drawHL() {
   }
 }
 
+
+// ---------- the jet stream at 250 hPa ----------
+// The jet is the fast upper-level wind band that steers fronts and troughs. It is read
+// here at 250 hPa (~10,600 m) from the same free Open-Meteo API as the rest of the map:
+// wind_speed_250hPa and wind_direction_250hPa, plus the height of that surface.
+const JET = { lat0: 20, lat1: 45, lon0: -20, lon1: 10, nx: 13, ny: 9 };
+const JET_TTL = 30 * 60 * 1000;
+const JET_VARS = ['wind_speed_250hPa', 'wind_direction_250hPa', 'geopotential_height_250hPa'];
+function jetGrid() {
+  const pts = [];
+  for (let j = 0; j < JET.ny; j++) for (let i = 0; i < JET.nx; i++)
+    pts.push([+(JET.lat0 + (JET.lat1 - JET.lat0) * (j / (JET.ny - 1))).toFixed(2),
+      +(JET.lon0 + (JET.lon1 - JET.lon0) * (i / (JET.nx - 1))).toFixed(2)]);
+  return pts;
+}
+async function jetFetch(pts, key) {
+  const up = MODEL_UP[key] || MODEL_UP.ecmwf;
+  const n = Math.ceil(pts.length / 40);
+  const parts = new Array(n).fill(null);
+  let cursor = 0;
+  async function worker() {
+    while (cursor < n) {
+      const i = cursor++;
+      const ch = pts.slice(i * 40, i * 40 + 40);
+      const url = 'https://api.open-meteo.com/v1/forecast?latitude=' + ch.map(p => p[0]).join(',')
+        + '&longitude=' + ch.map(p => p[1]).join(',') + '&hourly=' + JET_VARS.join(',')
+        + '&models=' + up + '&wind_speed_unit=ms&forecast_days=2&timezone=UTC';
+      const r = await fetchT(url, { cache: 'no-store' }, 14000);
+      if (r.status === 429) throw new Error('تجاوزنا سقف Open-Meteo المجاني دابا');
+      if (!r.ok) throw new Error('Open-Meteo ' + r.status);
+      const j = await r.json();
+      const arr = Array.isArray(j) ? j : [j];
+      if (arr.length !== ch.length) throw new Error('عدد النقاط ما تطابقش');
+      parts[i] = arr;
+    }
+  }
+  await Promise.all([worker(), worker(), worker()]);
+  return [].concat.apply([], parts);
+}
+// the request starts at 00:00 UTC, so index 0 is midnight: the reading has to be the hour
+// closest to now, the same hour the map is showing
+const jetIdx = (x) => idxForNow((x.hourly || {}).time || []);
+const jetCol = (x, name, up) => { const h = x.hourly || {}; const a = h[name + '_' + up] || h[name] || []; return a[jetIdx(x)]; };
+// one point, used by the tap card when the jet layer is on
+async function jetPoint(lat, lon, key) {
+  key = key || S.model;
+  const ck = 'jetpt|' + key + '|' + lat.toFixed(2) + ',' + lon.toFixed(2);
+  const hit = MEM.get(ck);
+  if (hit && Date.now() - hit.at < JET_TTL) return hit;
+  const arr = await jetFetch([[+lat.toFixed(2), +lon.toFixed(2)]], key);
+  const up = MODEL_UP[key] || MODEL_UP.ecmwf;
+  const sp = jetCol(arr[0], 'wind_speed_250hPa', up);
+  if (sp == null) throw new Error('ما كاينش معطى 250 هكتوباسكال');
+  const out = { speed: sp * 3.6, dir: jetCol(arr[0], 'wind_direction_250hPa', up),
+    hgt: jetCol(arr[0], 'geopotential_height_250hPa', up), time: (((arr[0].hourly || {}).time || [])[jetIdx(arr[0])]) || '', at: Date.now() };
+  MEM.set(ck, out);
+  return out;
+}
+function jetRegion(lat, lon) {
+  if (lat >= 40) return lon < -10 ? 'شمال المحيط الأطلسي' : 'غرب أوروبا';
+  if (lat >= 33) return lon < -10 ? 'المحيط الأطلسي قبالة البرتغال' : 'جنوب أوروبا وغرب المتوسط';
+  if (lat >= 27) return lon < -8 ? 'المحيط الأطلسي قبالة المغرب' : 'شمال إفريقيا والمغرب';
+  return lon < -10 ? 'المحيط الأطلسي فالعروض شبه المدارية' : 'الصحراء وشمال الساحل';
+}
+// the block that sits inside the analysis sheet: every sentence carries a number that
+// came from the request, and the implication is the textbook rule, said as a rule.
+async function jetBlock(modelKey) {
+  const key = modelKey || S.model;
+  const ck = 'jetblock|' + key;
+  let data = MEM.get(ck);
+  if (!data || Date.now() - data.at >= JET_TTL) {
+    const pts = jetGrid();
+    const arr = await jetFetch(pts, key);
+    const up = MODEL_UP[key] || MODEL_UP.ecmwf;
+    const rows = arr.map((x, i) => ({ lat: pts[i][0], lon: pts[i][1],
+      sp: jetCol(x, 'wind_speed_250hPa', up), di: jetCol(x, 'wind_direction_250hPa', up),
+      hg: jetCol(x, 'geopotential_height_250hPa', up), t: (((x.hourly || {}).time || [])[jetIdx(x)]) || '' }))
+      .filter(r => r.sp != null);
+    if (!rows.length) throw new Error('ما كاينش معطى 250 هكتوباسكال');
+    data = { rows, at: Date.now() };
+    MEM.set(ck, data);
+  }
+  const rows = data.rows;
+  const kmh = (v) => Math.round(v * 3.6);
+  const strongest = rows.reduce((a, b) => (b.sp > a.sp ? b : a), rows[0]);
+  // bilinear on the coarse grid: reading the nearest node would quote a value up to two
+  // degrees away from the place the sentence names
+  const bil = (arr, lat, lon) => {
+    const fi = (lon - JET.lon0) / (JET.lon1 - JET.lon0) * (JET.nx - 1);
+    const fj = (lat - JET.lat0) / (JET.lat1 - JET.lat0) * (JET.ny - 1);
+    const i0 = Math.max(0, Math.min(JET.nx - 2, Math.floor(fi))), j0 = Math.max(0, Math.min(JET.ny - 2, Math.floor(fj)));
+    const tx = fi - i0, ty = fj - j0;
+    const g = (j, i) => arr[j * JET.nx + i];
+    const a = g(j0, i0), b = g(j0, i0 + 1), c = g(j0 + 1, i0), d = g(j0 + 1, i0 + 1);
+    if (a == null || b == null || c == null || d == null) return null;
+    return (a * (1 - tx) + b * tx) * (1 - ty) + (c * (1 - tx) + d * tx) * ty;
+  };
+  // direction is interpolated as a vector, never as an angle (359° and 1° are neighbours)
+  const U = rows.map(r => r.sp * Math.sin(r.di * Math.PI / 180));
+  const V = rows.map(r => r.sp * Math.cos(r.di * Math.PI / 180));
+  const mu = bil(U, 31.5, -6.5), mv = bil(V, 31.5, -6.5), mh = bil(rows.map(r => r.hg), 31.5, -6.5);
+  const mSp = (mu == null || mv == null) ? null : Math.sqrt(mu * mu + mv * mv);
+  const mDi = (mu == null || mv == null) ? null : (Math.atan2(mu, mv) * 180 / Math.PI + 360) % 360;
+  // the axis: the speed-weighted latitude of the band above 100 km/h, read upstream
+  const band = rows.filter(r => r.lon <= 0 && r.sp * 3.6 >= 100);
+  const wsum = band.reduce((a, r) => a + r.sp, 0);
+  const axisLat = band.length ? band.reduce((a, r) => a + r.lat * r.sp, 0) / wsum : null;
+  const axisKmh = band.length ? kmh(Math.max.apply(null, band.map(r => r.sp))) : null;
+  const sep = axisLat == null ? null : axisLat - 32;
+  const P = [];
+  P.push('أقوى سرعة فهاد المجال (' + JET.lon0 + '° إلى ' + JET.lon1 + '° شرق، ' + JET.lat0 + '° إلى ' + JET.lat1 + '° شمال): <bdi dir="ltr">'
+    + kmh(strongest.sp) + ' كم/س</bdi>، فـ<bdi dir="ltr">' + strongest.lat.toFixed(1) + '°</bdi> شمال و<bdi dir="ltr">'
+    + Math.abs(strongest.lon).toFixed(1) + '°</bdi> ' + (strongest.lon < 0 ? 'غرب' : 'شرق') + ' — ' + jetRegion(strongest.lat, strongest.lon) + '.');
+  P.push('فوق المغرب (حوالي 31.5° شمال، 6.5° غرب) الريح فـ250 هكتوباسكال <bdi dir="ltr">' + (mSp == null ? '—' : kmh(mSp) + ' كم/س') + '</bdi>'
+    + (mDi == null ? '' : ' من اتجاه <bdi dir="ltr">' + n0(mDi) + '°</bdi> (' + dirAr(mDi) + ')')
+    + '، وارتفاع هاد السطح <bdi dir="ltr">' + (mh == null ? '—' : n0(mh) + ' م') + '</bdi>.');
+  P.push(axisLat == null
+    ? 'ما كاين حتى بلاصة فوق 100 كم/س غرب غرينتش فهاد المجال، إذن التيار ضعيف دابا.'
+    : 'محور التيار (فوق 100 كم/س) كيدوز فـ<bdi dir="ltr">' + axisLat.toFixed(1) + '°</bdi> شمال بأقصى سرعة <bdi dir="ltr">'
+      + axisKmh + ' كم/س</bdi>، أي <bdi dir="ltr">' + Math.abs(sep).toFixed(1) + '°</bdi> ' + (sep >= 0 ? 'شمال' : 'جنوب') + ' عرض المغرب (32°).');
+  if (kmh(strongest.sp) < 80) {
+    P.push('القاعدة: ملي كيكون التيار ضعيف (<80 كم/س) الهواء العلوي كيدور ببطء، والسحب والجبهات كتتحرك بشوية فوق المنطقة.');
+  } else if (axisLat >= 38) {
+    P.push('القاعدة: ملي كيدوز المحور بعيد فالشمال على المغرب، الهواء العلوي فوق البلاد أهدأ من المحور، والتقلبات كتجي غالباً من عوامل السطح (الضغط والرطوبة) ماشي من التيار.');
+  } else if (axisLat >= 30) {
+    P.push('القاعدة: ملي كيدوز المحور فوق المغرب ولا قريب منو، الهواء العلوي سريع فوق البلاد، وهادشي كيخلي الجبهات تتقدم بسرعة وكتزيد فرص التقلب ملي كيكون الضغط فالسطح منخفض.');
+  } else {
+    P.push('القاعدة: ملي كيكون المحور جنوب المغرب، الهواء العلوي كيجي من الجنوب، وهاد الوضع غالباً كيخلي الطقس مستقر وحار فالسطح.');
+  }
+  return '<div class="wg-h">التيار النفاث · 250 هكتوباسكال</div>'
+    + '<div class="wg-art"><p>' + P.join(' ') + '</p></div>'
+    + '<div class="pt-note">قراءة للحالة الحالية، ماشي تنبؤ. المصدر: Open-Meteo · ' + MODEL_AR[key]
+    + ' · شبكة ' + JET.nx + '×' + JET.ny + ' فوق ' + JET.lon0 + '°–' + JET.lon1 + '° شرق و' + JET.lat0 + '°–' + JET.lat1 + '° شمال · آخر تحديث '
+    + hm(rows[0].t || new Date().toISOString()) + ' UTC. التيار النفاث طبقة عليا (250 هكتوباسكال) وقراءتها وحدها ما كافياش للحكم على الطقس فالسطح.</div>';
+}
+
 // debug hooks: force a full repaint and report what the style actually holds
 window.CZ_FORCE = () => {
   S.lastPaint = 0; S.pendingImg = false; S.imgId = null; window.__paintErr = null;
@@ -1614,7 +1791,7 @@ window.addEventListener('pointerdown', () => wakeParticles());
 setInterval(() => { if (document.querySelector('.point.on, .wing.on')) stopParticles(); }, 1500);
 
 // what the analysis sheet needs from the map module
-window.CZ = { readPoint, openPoint, MODEL_AR, MODELS, n1, n0, hm, dmy, dirAr, TTL,
+window.CZ = { readPoint, openPoint, jetBlock, jetPoint, MODEL_AR, MODELS, n1, n0, hm, dmy, dirAr, TTL,
   dbg: () => { const f = field(); return { has: !!f, model: S.model, idx: S.idx, times: f ? f.times.length : 0,
     lat0: f ? f.grid.lat[0] : null, lat1: f ? f.grid.lat[f.grid.lat.length - 1] : null,
     lon0: f ? f.grid.lon[0] : null, lon1: f ? f.grid.lon[f.grid.lon.length - 1] : null,
